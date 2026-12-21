@@ -1,6 +1,6 @@
 // Browser Web Audio API input manager for the web version's OSCILLOSCOPE card.
-// Lets the user pick a system audio input device and individual channel (or mono Mix)
-// without needing the Max for Live Hydrasynth_Scope companion device.
+// Lets the user pick a system audio input device and any single channel, stereo pair
+// (e.g. Ch 3+4 on a MOTU M4), or all channels mixed together via Web Audio API.
 
 export interface AudioInputDevice {
   deviceId: string
@@ -8,10 +8,10 @@ export interface AudioInputDevice {
 }
 
 export interface ScopeInputPrefs {
-  /** Selected MediaDeviceInfo.deviceId ('' means none / default not started). */
+  /** Selected MediaDeviceInfo.deviceId ('' means default / not started). */
   deviceId: string
-  /** 'mix' sums all channels, otherwise a 0-based channel index. */
-  channel: 'mix' | number
+  /** 0-based channel indices to sum. Empty array means all channels (Mix). */
+  channels: number[]
 }
 
 export interface ScopeInputState {
@@ -21,7 +21,8 @@ export interface ScopeInputState {
   error: string | null
   devices: AudioInputDevice[]
   deviceId: string
-  channel: 'mix' | number
+  /** 0-based selected channel indices. Empty array means All (Mix). */
+  channels: number[]
   channelCount: number
   sampleRate: number
   hasLabels: boolean
@@ -30,19 +31,32 @@ export interface ScopeInputState {
 const PREFS_KEY = 'hydrasynth.scopeInput'
 const FFT_SIZE = 1024
 
+function normalizeChannels(raw: unknown, maxCount?: number): number[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<number>()
+  for (const item of raw) {
+    if (typeof item === 'number' && Number.isInteger(item) && item >= 0) {
+      if (maxCount === undefined || item < maxCount) seen.add(item)
+    }
+  }
+  return [...seen].sort((a, b) => a - b)
+}
+
 function loadPrefs(): ScopeInputPrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY)
-    if (!raw) return { deviceId: '', channel: 'mix' }
-    const parsed = JSON.parse(raw) as Partial<ScopeInputPrefs>
+    if (!raw) return { deviceId: '', channels: [] }
+    const parsed = JSON.parse(raw) as Partial<ScopeInputPrefs> & { channel?: 'mix' | number }
     const deviceId = typeof parsed.deviceId === 'string' ? parsed.deviceId : ''
-    const channel =
-      parsed.channel === 'mix' || (typeof parsed.channel === 'number' && Number.isInteger(parsed.channel) && parsed.channel >= 0)
-        ? parsed.channel
-        : 'mix'
-    return { deviceId, channel }
+    let channels: number[] = []
+    if (Array.isArray(parsed.channels)) {
+      channels = normalizeChannels(parsed.channels)
+    } else if (typeof parsed.channel === 'number' && Number.isInteger(parsed.channel) && parsed.channel >= 0) {
+      channels = [parsed.channel]
+    }
+    return { deviceId, channels }
   } catch {
-    return { deviceId: '', channel: 'mix' }
+    return { deviceId: '', channels: [] }
   }
 }
 
@@ -52,6 +66,16 @@ function savePrefs(prefs: ScopeInputPrefs) {
   } catch {
     /* ignore storage failures */
   }
+}
+
+/** Formats selected 0-based channels compactly, e.g. [] -> "All", [2] -> "Ch 3", [2,3] -> "Ch 3+4". */
+export function formatChannelsLabel(channels: number[], channelCount: number): string {
+  if (channels.length === 0 || (channelCount > 0 && channels.length >= channelCount)) return 'All'
+  if (channels.length === 1) return `Ch ${channels[0] + 1}`
+  if (channels.length === 2) return `Ch ${channels[0] + 1}+${channels[1] + 1}`
+  const contiguous = channels.every((c, i) => i === 0 || c === channels[i - 1] + 1)
+  if (contiguous) return `Ch ${channels[0] + 1}–${channels[channels.length - 1] + 1}`
+  return `Ch ${channels.map((c) => c + 1).join(',')}`
 }
 
 function isSupported(): boolean {
@@ -75,6 +99,7 @@ export class ScopeAudioInput {
   private ctx: AudioContext | null = null
   private source: MediaStreamAudioSourceNode | null = null
   private splitter: ChannelSplitterNode | null = null
+  private sumGain: GainNode | null = null
   private analyser: AnalyserNode | null = null
   private buf: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(FFT_SIZE * 4))
   private deviceChangeHandler: (() => void) | null = null
@@ -89,8 +114,8 @@ export class ScopeAudioInput {
       error: null,
       devices: [],
       deviceId: prefs.deviceId,
-      channel: prefs.channel,
-      channelCount: 2,
+      channels: prefs.channels,
+      channelCount: Math.max(2, prefs.channels.length ? Math.max(...prefs.channels) + 1 : 2),
       sampleRate: 0,
       hasLabels: false,
     }
@@ -139,7 +164,7 @@ export class ScopeAudioInput {
     }
   }
 
-  private routeChannel() {
+  private routeChannels() {
     const { source, ctx, analyser } = this
     if (!source || !ctx || !analyser) return
 
@@ -156,26 +181,52 @@ export class ScopeAudioInput {
       }
       this.splitter = null
     }
-
-    const ch = this.state.channel
-    const count = Math.max(1, this.state.channelCount)
-    if (ch === 'mix' || count <= 1) {
-      source.connect(analyser)
-    } else {
-      const idx = Math.min(Math.max(0, ch), count - 1)
-      const splitter = ctx.createChannelSplitter(count)
-      source.connect(splitter)
-      splitter.connect(analyser, idx, 0)
-      this.splitter = splitter
+    if (this.sumGain) {
+      try {
+        this.sumGain.disconnect()
+      } catch {
+        /* ignore */
+      }
+      this.sumGain = null
     }
+
+    const count = Math.max(1, this.state.channelCount)
+    source.channelInterpretation = 'discrete'
+    const chosen =
+      this.state.channels.length === 0
+        ? Array.from({ length: count }, (_, i) => i)
+        : normalizeChannels(this.state.channels, count)
+    const active = chosen.length > 0 ? chosen : [0]
+
+    const splitter = ctx.createChannelSplitter(count)
+    const sumGain = ctx.createGain()
+    sumGain.gain.value = 1 / active.length
+
+    source.connect(splitter)
+    for (const idx of active) {
+      splitter.connect(sumGain, idx, 0)
+    }
+    sumGain.connect(analyser)
+
+    this.splitter = splitter
+    this.sumGain = sumGain
   }
 
-  setChannel(channel: 'mix' | number) {
+  setChannels(channels: number[]) {
     const count = Math.max(1, this.state.channelCount)
-    const normalized: 'mix' | number = channel === 'mix' ? 'mix' : Math.min(Math.max(0, Math.floor(channel)), count - 1)
-    savePrefs({ deviceId: this.state.deviceId, channel: normalized })
-    this.emit({ channel: normalized })
-    if (this.state.active) this.routeChannel()
+    const normalized = normalizeChannels(channels, count)
+    savePrefs({ deviceId: this.state.deviceId, channels: normalized })
+    this.emit({ channels: normalized })
+    if (this.state.active) this.routeChannels()
+  }
+
+  toggleChannel(idx: number) {
+    const count = Math.max(1, this.state.channelCount)
+    if (idx < 0 || idx >= count) return
+    const next = new Set(this.state.channels)
+    if (next.has(idx)) next.delete(idx)
+    else next.add(idx)
+    this.setChannels([...next])
   }
 
   async start(deviceId?: string): Promise<void> {
@@ -217,42 +268,62 @@ export class ScopeAudioInput {
     }
 
     try {
+      const track = stream.getAudioTracks()[0]
+      // Some multi-channel interfaces (e.g. MOTU M4) default to 2 channels unless we ask for
+      // the full capability max via applyConstraints.
+      if (track && typeof track.getCapabilities === 'function' && typeof track.applyConstraints === 'function') {
+        try {
+          const caps = track.getCapabilities() as { channelCount?: { max?: number } }
+          const maxCh = caps.channelCount?.max
+          const curCh = track.getSettings?.().channelCount ?? 0
+          if (typeof maxCh === 'number' && maxCh > curCh) {
+            await track.applyConstraints({
+              channelCount: maxCh,
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+            })
+          }
+        } catch {
+          /* browser refused higher channel count; fall back to whatever it opened */
+        }
+      }
+
       const ctx = createAudioContext()
       if (ctx.state === 'suspended') {
         await ctx.resume()
       }
       const source = ctx.createMediaStreamSource(stream)
+      source.channelInterpretation = 'discrete'
       const analyser = ctx.createAnalyser()
       analyser.fftSize = FFT_SIZE
       analyser.smoothingTimeConstant = 0
 
-      const track = stream.getAudioTracks()[0]
       const settings = track?.getSettings ? track.getSettings() : {}
       const resolvedDeviceId = typeof settings.deviceId === 'string' && settings.deviceId ? settings.deviceId : targetId
       const reportedCount = typeof settings.channelCount === 'number' && settings.channelCount > 0 ? settings.channelCount : 0
       const channelCount = Math.max(1, reportedCount || source.channelCount || 2)
 
-      // Clamp channel preference to the new device's actual channel count.
-      const channel: 'mix' | number =
-        this.state.channel === 'mix' ? 'mix' : Math.min(this.state.channel, Math.max(0, channelCount - 1))
+      // Keep only valid selected channels for the new device.
+      const channels = normalizeChannels(this.state.channels, channelCount)
 
       this.stream = stream
       this.ctx = ctx
       this.source = source
       this.analyser = analyser
 
-      savePrefs({ deviceId: resolvedDeviceId, channel })
+      savePrefs({ deviceId: resolvedDeviceId, channels })
       this.emit({
         active: true,
         loading: false,
         error: null,
         deviceId: resolvedDeviceId,
-        channel,
+        channels,
         channelCount,
         sampleRate: ctx.sampleRate,
       })
 
-      this.routeChannel()
+      this.routeChannels()
 
       if (track) {
         track.onended = () => {
@@ -279,6 +350,14 @@ export class ScopeAudioInput {
         /* ignore */
       }
       this.splitter = null
+    }
+    if (this.sumGain) {
+      try {
+        this.sumGain.disconnect()
+      } catch {
+        /* ignore */
+      }
+      this.sumGain = null
     }
     if (this.source) {
       try {

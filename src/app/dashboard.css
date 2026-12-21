@@ -2293,8 +2293,34 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
 .scope-select--device {
   flex: 1 1 auto;
 }
-.scope-select--channel {
-  flex: 0 0 60px;
+.scope-ch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  max-width: 260px;
+}
+.scope-ch-btn {
+  min-width: 22px;
+  padding: 1px 5px;
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #9aa0ad;
+  background: #1c1c22;
+  border: 1px solid #353540;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.scope-ch-btn:hover {
+  color: #fff;
+  border-color: #6b707d;
+}
+.scope-ch-btn.is-on {
+  color: #16161a;
+  background: #f18c2e;
+  border-color: #f18c2e;
 }
 .scope-picker__actions {
   display: flex;

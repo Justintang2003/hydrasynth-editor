@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { isMaxJweb } from '../midi/maxBridge'
-import { webScopeInput, type ScopeInputState } from './scopeAudioInput'
+import { formatChannelsLabel, webScopeInput, type ScopeInputState } from './scopeAudioInput'
 import { getScope, subscribeScope } from './scopeFeed'
 
 const TRACE_COLOR = '#f18c2e'
@@ -215,13 +215,8 @@ export function ScopeCard() {
     return () => cancelAnimationFrame(raf)
   }, [inMax])
 
-  const channelLabel =
-    webInput.channel === 'mix' ? 'Mix' : `Ch ${webInput.channel + 1}`
-
-  const channelOptions: { value: string; label: string }[] = [{ value: 'mix', label: 'Mix' }]
-  for (let i = 0; i < Math.max(1, webInput.channelCount); i++) {
-    channelOptions.push({ value: String(i), label: `Ch ${i + 1}` })
-  }
+  const channelLabel = formatChannelsLabel(webInput.channels, webInput.channelCount)
+  const allSelected = webInput.channels.length === 0
 
   const handleDeviceChange = (nextId: string) => {
     if (!nextId) {
@@ -229,15 +224,6 @@ export function ScopeCard() {
       return
     }
     void webScopeInput.start(nextId)
-  }
-
-  const handleChannelChange = (val: string) => {
-    if (val === 'mix') {
-      webScopeInput.setChannel('mix')
-    } else {
-      const idx = Number.parseInt(val, 10)
-      if (!Number.isNaN(idx)) webScopeInput.setChannel(idx)
-    }
   }
 
   const showWebOverlay = !inMax && (!webInput.active || pickerOpen)
@@ -251,7 +237,7 @@ export function ScopeCard() {
             <button
               type="button"
               className={`scope-input-btn${pickerOpen ? ' is-open' : ''}`}
-              title="Select audio input device and channel"
+              title="Select audio input device and channels (click multiple channels to sum, e.g. 3+4)"
               onClick={() => {
                 if (!pickerOpen) void webScopeInput.refreshDevices()
                 setPickerOpen((v) => !v)
@@ -299,19 +285,32 @@ export function ScopeCard() {
                       </option>
                     ))}
                   </select>
-                  <select
-                    className="scope-select scope-select--channel"
-                    aria-label="Audio input channel"
-                    value={webInput.channel === 'mix' ? 'mix' : String(webInput.channel)}
-                    disabled={webInput.loading}
-                    onChange={(e) => handleChannelChange(e.target.value)}
+                </div>
+                <div className="scope-ch-row" role="group" aria-label="Audio input channels">
+                  <button
+                    type="button"
+                    className={`scope-ch-btn${allSelected ? ' is-on' : ''}`}
+                    aria-pressed={allSelected}
+                    title="Sum all input channels"
+                    onClick={() => webScopeInput.setChannels([])}
                   >
-                    {channelOptions.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    All
+                  </button>
+                  {Array.from({ length: Math.max(1, webInput.channelCount) }, (_, i) => {
+                    const active = webInput.channels.includes(i)
+                    return (
+                      <button
+                        key={i}
+                        type="button"
+                        className={`scope-ch-btn${active ? ' is-on' : ''}`}
+                        aria-pressed={active}
+                        title={`Toggle channel ${i + 1} (select multiple to sum)`}
+                        onClick={() => webScopeInput.toggleChannel(i)}
+                      >
+                        {i + 1}
+                      </button>
+                    )
+                  })}
                 </div>
                 <div className="scope-picker__actions">
                   {!webInput.active ? (
