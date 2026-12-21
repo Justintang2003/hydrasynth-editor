@@ -65,6 +65,8 @@ panel](docs/screenshots/overview.png)](https://justintang2003.github.io/hydrasyn
     includes internal matrix routes and hard-wired white lines, **Macros** shows macro
     assignments, and **Expression** shows routes originating from the Expressive Sources panel.
     Only clicking **All** closes the menu automatically.
+
+  ![Overview with Show Patching enabled, displaying animated dashed cables coloured by Modulation, Macros and Expression](docs/screenshots/show-patching.png)
 - **Customisable Expressive Sources**:
   - Click **Edit** on the **EXPRESSIVE SOURCES** card to choose which built-in sources are shown
     per patch (all 19 shown by default) and to add/manage custom MIDI CC sources in a global
