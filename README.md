@@ -11,9 +11,9 @@ original editor, WAV-to-patch, speech-patch and backup/restore features, and add
 **Open this fork: https://justintang2003.github.io/hydrasynth-editor/**  
 (try it without a synth: https://justintang2003.github.io/hydrasynth-editor/?demo)
 
-[![The editor on the Filter 1 page of its demo patch: the module map like the Desktop's panel, a
-filter response curve, knobs with their modulation badges, and pads to play
-notes](docs/screenshot.png)](https://justintang2003.github.io/hydrasynth-editor/?demo)
+[![The Overview dashboard: the full signal chain with interactive cards, live modulation
+rings, filter response graphs, envelopes, LFOs, macros, expressive sources and the oscilloscope
+panel](docs/screenshots/overview.png)](https://justintang2003.github.io/hydrasynth-editor/?demo)
 <sub>Click the picture to open the editor in demo mode: a built-in patch, no synth needed.</sub>
 
 ## What this fork adds
@@ -36,6 +36,8 @@ notes](docs/screenshot.png)](https://justintang2003.github.io/hydrasynth-editor/
   response graph, envelopes, LFOs and oscillator diagrams follow the knobs live.
 - **Mod Matrix** and **Macro Assign** views with responsive grids and draggable depth cells, plus
   placeholder rows/columns and right-click replace/delete/clear actions in the Mod Matrix grid.
+
+  ![Mod Matrix grid with target rows, source columns and draggable depth cells](docs/screenshots/mod-matrix.png)
 - **Modulation editing tools on the Overview**:
   - ⌘-drag (or the **Mod** button / touch-friendly **Expressive Sources** chips) from ENV, LFO,
     Macro or expressive-source controls onto any destination.
@@ -48,6 +50,8 @@ notes](docs/screenshot.png)](https://justintang2003.github.io/hydrasynth-editor/
   - Dragging the small corner dots on a modulated knob adjusts the depth of **all** matrix routes
     (cyan dot) or macro assignments (violet dot) on that destination together; double-clicking the
     dot zeroes the whole group.
+
+  ![Hovering Filter 1 Cutoff shows its modulation sources with depth and remove buttons; the related source controls light up on the Overview](docs/screenshots/modulation-hover.png)
 
 ### Dial precision
 - **Double-click any dial** to reset it to the Init patch value (or the centre zero for bipolar
@@ -65,6 +69,8 @@ notes](docs/screenshot.png)](https://justintang2003.github.io/hydrasynth-editor/
   device folder, so it survives updates). On each scan, fresh slot names are compared with the
   cached names: unchanged slots reuse their cached category, and only user patches whose **slot
   name changed** are read from the synth again.
+
+  ![Category filter in the patch picker, showing Pad patches across banks](docs/screenshots/category-picker.png)
 
 ### Synth synchronisation
 - Switching patches on the hardware is followed directly by the editor: the new patch is loaded,
