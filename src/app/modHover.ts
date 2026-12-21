@@ -61,9 +61,14 @@ export function clearModHoverSource(tokens: string) {
   state = { ...state, source: null }
   emit()
 }
-export function setModHoverDestination(key: string) {
+export function setModHoverDestination(key: string, immediate = false) {
   cancelPendingDestination()
   if (state.destination === key) return
+  if (immediate) {
+    state = { ...state, destination: key }
+    emit()
+    return
+  }
   pendingDestination = {
     key,
     timer: setTimeout(() => {

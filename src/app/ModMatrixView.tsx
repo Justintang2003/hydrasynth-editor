@@ -4,7 +4,7 @@ import { param } from '../params/patch'
 import { useEditor, useGesture } from './store'
 import { ParamControl } from './controls/ParamControl'
 import { CategoryPicker } from './CategoryPicker'
-import { modulationLabel, useModulations } from './Modulation'
+import { ModulationTooltip, isDepthDragActive, modulationLabel, useModulations } from './Modulation'
 import { getLiveDelta, subscribeLiveMod } from './liveMod'
 import { getUiScale, toUiPoint, toUiRect, uiViewport } from './uiScale'
 
@@ -138,6 +138,10 @@ function MatrixCell({
   const { beginGesture, endGesture } = useGesture()
   const dragRef = useRef<{ startY: number; startVal: number; slot: number } | null>(null)
   const modDrag = useRef<{ y: number; start: number; key: string; max: number } | null>(null)
+  const cellRef = useRef<HTMLDivElement>(null)
+  const closeTimer = useRef<number | null>(null)
+  const dotHover = useRef(false)
+  const [tip, setTip] = useState<{ left: number; top: number; placement: 'above' | 'below' } | null>(null)
   const set = useEditor((s) => s.set)
   const patch = useEditor((s) => s.sync?.patch)
   const openMenu = useEditor((s) => s.openMenu)
@@ -150,6 +154,66 @@ function MatrixCell({
     hasMods ? subscribeLiveMod : noopSubscribe,
     hasMods ? () => getLiveDelta(depthKey) : zeroSnapshot,
   )
+
+  const MOD_TIP_WIDTH = 248
+  const clearClose = () => {
+    if (closeTimer.current !== null) {
+      window.clearTimeout(closeTimer.current)
+      closeTimer.current = null
+    }
+  }
+  const hideTip = () => {
+    clearClose()
+    setTip(null)
+  }
+  const scheduleHide = () => {
+    if (closeTimer.current !== null) return
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = null
+      if (isDepthDragActive()) return
+      setTip(null)
+    }, 200)
+  }
+  const placeTip = () => {
+    const el = cellRef.current
+    if (!el || !hasMods) return
+    const r = toUiRect(el.getBoundingClientRect())
+    const vp = uiViewport()
+    const estH = 24 + Math.max(1, mods?.length ?? 0) * 24
+    const left = Math.max(6, Math.min(r.left + r.width / 2 - MOD_TIP_WIDTH / 2, vp.width - MOD_TIP_WIDTH - 6))
+    let top = r.top - estH - 8
+    let placement: 'above' | 'below' = 'above'
+    if (top < 6) {
+      top = Math.min(vp.height - estH - 6, r.bottom + 8)
+      placement = 'below'
+    }
+    setTip({ left, top, placement })
+  }
+  useEffect(() => () => clearClose(), [])
+  useEffect(() => {
+    if (!hasMods) hideTip()
+  }, [hasMods])
+  useEffect(() => {
+    if (!tip) return
+    const close = () => hideTip()
+    const away = (e: PointerEvent) => {
+      if (cellRef.current?.contains(e.target as Node)) return
+      close()
+    }
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close()
+    }
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    window.addEventListener('pointerdown', away, true)
+    window.addEventListener('keydown', escape)
+    return () => {
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('pointerdown', away, true)
+      window.removeEventListener('keydown', escape)
+    }
+  }, [tip])
 
   if (slot === null) {
     return (
@@ -226,17 +290,42 @@ function MatrixCell({
 
   return (
     <div
+      ref={cellRef}
       className={`wt-cell wt-cell--active ${isPos ? 'wt-cell--pos' : 'wt-cell--neg'} ${hasMods ? 'wt-cell--modulated' : ''}`}
       title={`Slot ${slot}: drag vertically to edit depth (Shift = fine), double-click to reset to 0, right-click for modulation`}
       onContextMenu={(e) => {
         // Same modulation menu as the knobs on the overview: who modulates this route's depth
         // (click an entry to jump to it), or add another route / macro onto it.
         e.preventDefault()
+        hideTip()
         const pt = toUiPoint(e.clientX, e.clientY)
         openMenu(depthKey, pt.x, pt.y)
       }}
+      onPointerOver={(e) => {
+        if (e.pointerType === 'touch' || !hasMods) return
+        if ((e.target as Element).closest('.wt-mod-rings, .wt-mod-ring')) {
+          dotHover.current = true
+          clearClose()
+          if (!tip) placeTip()
+        }
+      }}
+      onPointerOut={(e) => {
+        if (!(e.target as Element).closest('.wt-mod-rings, .wt-mod-ring')) return
+        const next = e.relatedTarget
+        if (next instanceof Element && next.closest('.wt-mod-rings, .wt-mod-ring, .mod-tip')) return
+        dotHover.current = false
+        if (isDepthDragActive()) return
+        if (tip) scheduleHide()
+      }}
+      onPointerLeave={() => {
+        dotHover.current = false
+        if (isDepthDragActive()) return
+        if (tip) scheduleHide()
+      }}
       onPointerDown={(e) => {
         if (e.button !== 0) return
+        if ((e.target as HTMLElement).closest('.mod-tip')) return
+        hideTip()
         if ((e.target as HTMLElement).closest('.wt-cell__clear, .wt-mod-ring')) return
         e.currentTarget.setPointerCapture(e.pointerId)
         beginGesture()
@@ -278,11 +367,34 @@ function MatrixCell({
       )}
       <span className="wt-cell__val">{label}</span>
       <span className="wt-cell__slot">#{slot}</span>
-      {matrixMod && (
-        <div className={`wt-mod-ring wt-mod-ring--matrix ${matrixMod.n < 0 ? 'is-neg' : ''}`} {...ringProps(matrixMod)} />
+      {(macroMod || matrixMod) && (
+        <div className="wt-mod-rings">
+          {macroMod && (
+            <div className={`wt-mod-ring wt-mod-ring--macro ${macroMod.n < 0 ? 'is-neg' : ''}`} {...ringProps(macroMod)} />
+          )}
+          {matrixMod && (
+            <div className={`wt-mod-ring wt-mod-ring--matrix ${matrixMod.n < 0 ? 'is-neg' : ''}`} {...ringProps(matrixMod)} />
+          )}
+        </div>
       )}
-      {macroMod && (
-        <div className={`wt-mod-ring wt-mod-ring--macro ${macroMod.n < 0 ? 'is-neg' : ''}`} {...ringProps(macroMod)} />
+      {tip && (
+        <ModulationTooltip
+          paramKey={depthKey}
+          left={tip.left}
+          top={tip.top}
+          width={MOD_TIP_WIDTH}
+          placement={tip.placement}
+          onSelect={hideTip}
+          onPointerEnter={clearClose}
+          onPointerLeave={(e) => {
+            const next = e.relatedTarget
+            if (next instanceof Element && next.closest('.wt-mod-rings, .wt-mod-ring')) return
+            scheduleHide()
+          }}
+          onRowDragEnd={() => {
+            if (!dotHover.current && tip) scheduleHide()
+          }}
+        />
       )}
       <button
         type="button"

@@ -19,10 +19,10 @@ panel](docs/screenshots/overview.png)](https://justintang2003.github.io/hydrasyn
 ## What this fork adds
 
 ### Overview dashboard
-- A complete tiled **Overview** of the signal chain (OSC 1–3, MUTANT 1–4, MIX, FILTER 1/2,
-  DELAY / REVERB, PRE/POST FX, AMP, ENV 1–5, LFO 1–5, ARPEGGIATOR, MACROS 1–8, VOICES,
-  EXPRESSIVE SOURCES and the oscilloscope panel), with interactive controls and quick jumps to
-  each module's detail page.
+- A complete tiled **Overview** of the signal chain (OSC 1–3, MUTANT 1–4, MIX, NOISE, RING,
+  FILTER 1/2, DELAY / REVERB, PRE/POST FX, AMP, ENV 1–5, LFO 1–5, ARPEGGIATOR, MACROS 1–8,
+  VOICES, EXPRESSIVE SOURCES and the oscilloscope panel), with interactive controls and quick jumps
+  to each module's detail page.
 - Responsive, compact card layouts: filter plots shrink horizontally while keeping their height,
   with standard-size **Vel Env / Keytrack** dials stacked beside them; Lo-Fi / Tremolo PRE/POST FX
   cards stay in two rows by giving the second dropdown a single-column tile; WaveScan plots no
@@ -41,15 +41,16 @@ panel](docs/screenshots/overview.png)](https://justintang2003.github.io/hydrasyn
 - **Modulation editing tools on the Overview**:
   - ⌘-drag (or the **Mod** button / touch-friendly **Expressive Sources** chips) from ENV, LFO,
     Macro or expressive-source controls onto any destination.
-  - Hover a modulated destination to see its modulation sources and depths; hover a source to
-    highlight all of its destinations, and hover a destination to highlight all of its sources
-    (both highlights appear after the same 550 ms dwell as the hover card).
+  - Hover a modulated knob's (or Mod Matrix cell's) small dot(s) to **immediately** show its
+    modulation sources/depths card and highlight all related sources; hovering a source still
+    highlights its destinations after a 550 ms dwell.
   - In the hover card, hold and drag a row to change its depth (Shift = fine), click a row to jump
     to its route/assignment, or click the **×** at the right to remove that modulation as one undo
     step.
-  - Dragging the small corner dots on a modulated knob adjusts the depth of **all** matrix routes
-    (cyan dot) or macro assignments (violet dot) on that destination together; double-clicking the
-    dot zeroes the whole group.
+  - Dragging the small dots at the top-left corner of a modulated knob (or Mod Matrix cell)
+    adjusts the depth of **all** macro assignments (violet dot, on top) or matrix routes (cyan
+    dot, below it when both are present) on that destination together; double-clicking a dot zeroes
+    the whole group.
 
   ![Hovering Filter 1 Cutoff shows its modulation sources with depth and remove buttons; the related source controls light up on the Overview](docs/screenshots/modulation-hover.png)
 
@@ -104,11 +105,6 @@ Use Chrome, Edge or Firefox (Safari has no Web MIDI), allow MIDI access, click C
 Nothing to install; everything runs in the browser, see the
 [privacy statement](https://justintang2003.github.io/hydrasynth-editor/privacy.html).
 
-The pads under the editor play notes on the synth to audition the patch, with the mouse or the
-computer keyboard: three rows of letters play the three pad rows (on an English layout Z to
-comma the bottom one, A to K the middle, Q to I the top). Keys go by position, so any layout
-works, and they are left alone while typing in a text field or a dialog.
-
 ### Offline, from your own computer
 
 Web MIDI only works on a served page, not on a file opened from disk, so offline the editor
@@ -139,7 +135,8 @@ run the full editor directly inside Ableton Live without browser Web MIDI restri
   a native CoreMIDI helper (`hydra_sysex_bridge`) for full SysEx + NRPN sync.
 - **`Hydrasynth_Scope.amxd`** (Max Audio Effect) — optional companion placed after the
   instrument (or on the Hydrasynth's audio input track) to stream the track's live waveform to
-  the editor's **OSCILLOSCOPE** panel over `ws://127.0.0.1:39888/scope`.
+  the editor's **OSCILLOSCOPE** panel over `ws://127.0.0.1:39888/scope` (first free port in
+  `39888–39892`).
 - Source & build scripts: `Hydrasynth_Editor.maxpat`, `Hydrasynth_Scope.maxpat`,
   `build_hydrasynth_editor.py`, `build_hydrasynth_scope.py`, `live_overlays.py`,
   `hydra_editor_ui.js`, `hydra_sysex_node.js`, `hydra_window_fit.js`,
@@ -268,7 +265,8 @@ GitHub Actions. The build uses relative paths (`base: './'`), so it works at any
 - `src/params/`: the parameter model. A `Patch` is the synth's 2790 bytes; each of
   ~1,140 params is a view onto them (offset, size, mode condition, range, display, NRPN).
   `generated.ts` is built from Edisyn's driver, see `tools/edisyn-extract/`.
-- `src/app/`: the React editor (Module Select map, module pages, pads, patch bar).
+- `src/app/`: the React editor (Overview dashboard, Mod Matrix, Macro Assign, Module Detail
+  pages and patch bar).
 - `src/ui/`: which params each module shows, in the synth's page and knob order
   (`layout.ts`), and which ones its pages hide in some modes (`visibility.ts`).
 - `src/audio/`: reading a WAV and analysing the note in it (pitch, harmonics over time,

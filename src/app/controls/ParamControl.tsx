@@ -68,10 +68,12 @@ function ParamShell({ paramKey, children }: { paramKey: string; children: React.
       closeTimer.current = null
     }
   }
+  const isDestOnly = macroNum === null
   // Close right away, cancelling any pending open or close.
   const hideTip = () => {
     clearOpen()
     clearClose()
+    if (isDestOnly && shellRef.current?.closest('.dash')) clearModHoverDestination(paramKey)
     setTip(null)
   }
   // Give the pointer a moment to cross onto the card before closing.
@@ -81,6 +83,7 @@ function ParamShell({ paramKey, children }: { paramKey: string; children: React.
     closeTimer.current = window.setTimeout(() => {
       closeTimer.current = null
       if (isDepthDragActive()) return // keep the card open while a depth row is dragged
+      if (isDestOnly && shellRef.current?.closest('.dash')) clearModHoverDestination(paramKey)
       setTip(null)
     }, HOVER_TIP_CLOSE_MS)
   }
@@ -157,32 +160,62 @@ function ParamShell({ paramKey, children }: { paramKey: string; children: React.
     }, HOVER_TIP_DELAY_MS)
   }
   const shellHover = useRef(false)
+  const dotHover = useRef(false)
   const enterShell = (e: React.PointerEvent) => {
     shellHover.current = true
-    if ((e.currentTarget as HTMLElement).closest('.dash')) setModHoverDestination(paramKey)
-    cancelHide()
-    armTip(e)
+    if (macroNum !== null) {
+      if ((e.currentTarget as HTMLElement).closest('.dash')) setModHoverDestination(paramKey)
+      cancelHide()
+      armTip(e)
+    }
   }
   const leaveShell = () => {
     shellHover.current = false
+    dotHover.current = false
     if (shellRef.current?.closest('.dash')) clearModHoverDestination(paramKey)
     clearOpen()
     if (isDepthDragActive()) return // dragging a depth row may leave the card's box
     // Still on the control or inside the card? React leaves the subtree only once both are left.
     if (tip) scheduleHide()
   }
+  const overShell = (e: React.PointerEvent) => {
+    if (!isDestOnly || e.pointerType === 'touch' || !hasTip) return
+    const target = e.target as Element
+    if (target.closest('.dial__mod-rings, .dial__mod-ring')) {
+      dotHover.current = true
+      cancelHide()
+      if (shellRef.current?.closest('.dash')) setModHoverDestination(paramKey, true)
+      if (!tip) placeTip()
+    }
+  }
+  const outShell = (e: React.PointerEvent) => {
+    if (!isDestOnly) return
+    const target = e.target as Element
+    if (!target.closest('.dial__mod-rings, .dial__mod-ring')) return
+    const next = e.relatedTarget
+    if (next instanceof Element && next.closest('.dial__mod-rings, .dial__mod-ring, .mod-tip')) return
+    dotHover.current = false
+    if (isDepthDragActive()) return
+    if (tip) scheduleHide()
+    else if (shellRef.current?.closest('.dash')) clearModHoverDestination(paramKey)
+  }
   const rowDragEnded = () => {
-    if (!shellHover.current && tip) scheduleHide()
+    if (!(isDestOnly ? dotHover.current : shellHover.current) && tip) scheduleHide()
   }
   // The pointer left the card heading for the control beside it: keep the card open.
   const leaveTip = (e: React.PointerEvent) => {
     const next = e.relatedTarget
+    if (isDestOnly) {
+      if (next instanceof Element && next.closest('.dial__mod-rings, .dial__mod-ring')) return
+      scheduleHide()
+      return
+    }
     if (next instanceof Element && shellRef.current?.contains(next) && !next.closest('.mod-tip')) return
     scheduleHide()
   }
   // Keyboard users tabbing onto a modulated control see the card; rows are then reachable by Tab.
   const focusOpen = (e: React.FocusEvent) => {
-    if (!hasTip || tip || openTimer.current !== null) return
+    if (isDestOnly || !hasTip || tip || openTimer.current !== null) return
     const t = e.target as HTMLElement
     if (t.closest('.mod-tip') || !t.matches(':focus-visible')) return
     placeTip()
@@ -200,7 +233,9 @@ function ParamShell({ paramKey, children }: { paramKey: string; children: React.
       data-param={paramKey}
       onPointerEnter={enterShell}
       onPointerLeave={leaveShell}
-      onPointerMove={cancelHide}
+      onPointerOver={overShell}
+      onPointerOut={outShell}
+      onPointerMove={macroNum !== null ? cancelHide : undefined}
       onPointerDown={(e) => {
         // Pressing inside the card must not hide it before a row's click lands.
         if ((e.target as HTMLElement).closest('.mod-tip')) return
@@ -427,8 +462,12 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
       <Caption label={label} hide={hideLabel} />
       <div className="control__widget">
         <div className="dial__wrap">
-          {matrixL && <div className={`dial__mod-ring dial__mod-ring--matrix ${matrixL.norm < 0 ? 'is-neg' : ''}`} {...ringProps(matrixL)} />}
-          {macroL && <div className={`dial__mod-ring dial__mod-ring--macro ${macroL.norm < 0 ? 'is-neg' : ''}`} {...ringProps(macroL)} />}
+          {(macroL || matrixL) && (
+            <div className={`dial__mod-rings ${macroL && matrixL ? '' : 'dial__mod-rings--single'}`}>
+              {macroL && <div className={`dial__mod-ring dial__mod-ring--macro ${macroL.norm < 0 ? 'is-neg' : ''}`} {...ringProps(macroL)} />}
+              {matrixL && <div className={`dial__mod-ring dial__mod-ring--matrix ${matrixL.norm < 0 ? 'is-neg' : ''}`} {...ringProps(matrixL)} />}
+            </div>
+          )}
           <svg
             viewBox="0 0 48 48"
             className="dial__knob"
