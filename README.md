@@ -83,11 +83,18 @@ panel](docs/screenshots/overview.png)](https://justintang2003.github.io/hydrasyn
 
 ## How it was made
 
-The original editor was vibe-coded with [Claude](https://claude.com/claude-code) by Anthropic: Peter
-Witzel designed it and tested it on the synth, Claude wrote the code. This fork builds on that work
-and adds the features above. What it knows about the Hydrasynth comes from Sean Luke's reverse
-engineering for [Edisyn](https://github.com/eclab/edisyn) (see [NOTICE](NOTICE)) and from checks
-on a Hydrasynth Desktop ([docs/FINDINGS.md](docs/FINDINGS.md)).
+The **original editor** was vibe-coded with [Claude](https://claude.com/claude-code) by Anthropic:
+Peter Witzel designed it and tested it on the synth, and Claude wrote the code.
+
+**This fork** was designed and tested by Justintang2003 on real Hydrasynth hardware and inside
+Ableton Live, with the fork features implemented in iterative AI-assisted coding sessions
+(Claude Code and the Pi/Cindy coding agent). The workflow combined hands-on testing, screenshots
+from the running web app, subagent implementation passes, and automated checks (`npm test`,
+TypeScript, production build) before changes were packaged and installed.
+
+What both versions know about the Hydrasynth comes from Sean Luke's reverse engineering for
+[Edisyn](https://github.com/eclab/edisyn) (see [NOTICE](NOTICE)), from checks on a Hydrasynth
+Desktop, and from the fork's additional tests and findings ([docs/FINDINGS.md](docs/FINDINGS.md)).
 
 ## Running it
 
