@@ -1,30 +1,96 @@
-# hydrasynth-editor
+# hydrasynth-editor (Justintang2003 fork)
 
 A patch editor for the ASM Hydrasynth (Desktop, Deluxe, Explorer, Keyboard), over USB MIDI.
 It edits Single-mode patches (banks A–H); the Hydrasynth Deluxe's Multi patches (banks M1–M5)
 aren't edited or backed up (see the Deluxe note in [docs/FINDINGS.md](docs/FINDINGS.md)).
 
+This is [Justintang2003's fork](https://github.com/Justintang2003/hydrasynth-editor) of
+[privatepublic-de/hydrasynth-editor](https://github.com/privatepublic-de/hydrasynth-editor). It keeps the
+original editor, WAV-to-patch, speech-patch and backup/restore features, and adds the features below.
+
+**Open this fork: https://justintang2003.github.io/hydrasynth-editor/**  
+(try it without a synth: https://justintang2003.github.io/hydrasynth-editor/?demo)
+
 [![The editor on the Filter 1 page of its demo patch: the module map like the Desktop's panel, a
 filter response curve, knobs with their modulation badges, and pads to play
-notes](docs/screenshot.png)](https://privatepublic-de.github.io/hydrasynth-editor/?demo)
+notes](docs/screenshot.png)](https://justintang2003.github.io/hydrasynth-editor/?demo)
 <sub>Click the picture to open the editor in demo mode: a built-in patch, no synth needed.</sub>
+
+## What this fork adds
+
+### Overview dashboard
+- A complete tiled **Overview** of the signal chain (OSC 1–3, MUTANT 1–4, MIX, FILTER 1/2,
+  DELAY / REVERB, PRE/POST FX, AMP, ENV 1–5, LFO 1–5, ARPEGGIATOR, MACROS 1–8, VOICES,
+  EXPRESSIVE SOURCES and the oscilloscope panel), with interactive controls and quick jumps to
+  each module's detail page.
+- Responsive, compact card layouts: filter plots shrink horizontally while keeping their height,
+  with standard-size **Vel Env / Keytrack** dials stacked beside them; Lo-Fi / Tremolo PRE/POST FX
+  cards stay in two rows by giving the second dropdown a single-column tile; WaveScan plots no
+  longer overflow their frames.
+
+### Live modulation visualisation
+- A built-in **live modulation simulation** estimates the effective list of modulators
+  (mod matrix routes, macro assignments, envelopes, LFOs, velocity, aftertouch, key/pitch/mod
+  wheel, expression, keytrack, etc.) from the open patch and incoming MIDI.
+- Knobs show the modulated value with a white outer ring and coloured range arcs; the Filter 1/2
+  response graph, envelopes, LFOs and oscillator diagrams follow the knobs live.
+- **Mod Matrix** and **Macro Assign** views with responsive grids and draggable depth cells, plus
+  placeholder rows/columns and right-click replace/delete/clear actions in the Mod Matrix grid.
+- **Modulation editing tools on the Overview**:
+  - ⌘-drag (or the **Mod** button / touch-friendly **Expressive Sources** chips) from ENV, LFO,
+    Macro or expressive-source controls onto any destination.
+  - Hover a modulated destination to see its modulation sources and depths; hover a source to
+    highlight all of its destinations, and hover a destination to highlight all of its sources
+    (both highlights appear after the same 550 ms dwell as the hover card).
+  - In the hover card, hold and drag a row to change its depth (Shift = fine), click a row to jump
+    to its route/assignment, or click the **×** at the right to remove that modulation as one undo
+    step.
+  - Dragging the small corner dots on a modulated knob adjusts the depth of **all** matrix routes
+    (cyan dot) or macro assignments (violet dot) on that destination together; double-clicking the
+    dot zeroes the whole group.
+
+### Dial precision
+- **Double-click any dial** to reset it to the Init patch value (or the centre zero for bipolar
+  parameters), recorded as one undo step.
+- **Click the value text below a dial** to type an exact value: Enter or blur confirms, Esc
+  cancels; display tables, percentages, ms/s values, labels and range clamping are handled.
+
+### Patch browsing and category metadata
+- The patch picker has a **Category** filter (all 19 Hydrasynth categories) in addition to name
+  search, listing matching patches across all banks and combining with text search.
+- An embedded table of the official factory patches (banks A–F, 768 patch names + categories, plus
+  `Init`) classifies unchanged factory slots without downloading any patch data.
+- Category metadata is cached persistently through the Max bridge in
+  `~/Library/Application Support/Hydrasynth Editor/patch-meta-cache.json` (outside the installed
+  device folder, so it survives updates). On each scan, fresh slot names are compared with the
+  cached names: unchanged slots reuse their cached category, and only user patches whose **slot
+  name changed** are read from the synth again.
+
+### Synth synchronisation
+- Switching patches on the hardware is followed directly by the editor: the new patch is loaded,
+  local unsaved edits are discarded, and no confirmation dialog or extra program change is sent.
+- Software-initiated patch changes still ask before discarding unsaved changes.
+- The web app includes the WebSocket bridge endpoint (`src/midi/maxBridge.ts`) used by the companion
+  **Max for Live** device for CoreMIDI SysEx, inline strip state, category metadata and the native
+  macOS category patch menu. The companion device files themselves are maintained separately from
+  this web repository.
 
 ## How it was made
 
-This editor is vibe-coded with [Claude](https://claude.com/claude-code) by Anthropic: Peter
-Witzel designed it and tested it on the synth, Claude wrote the code. Every commit says so in a
-`Co-Authored-By: Claude` line. What it knows about the Hydrasynth comes from Sean Luke's reverse
+The original editor was vibe-coded with [Claude](https://claude.com/claude-code) by Anthropic: Peter
+Witzel designed it and tested it on the synth, Claude wrote the code. This fork builds on that work
+and adds the features above. What it knows about the Hydrasynth comes from Sean Luke's reverse
 engineering for [Edisyn](https://github.com/eclab/edisyn) (see [NOTICE](NOTICE)) and from checks
 on a Hydrasynth Desktop ([docs/FINDINGS.md](docs/FINDINGS.md)).
 
 ## Running it
 
-**Open the editor: https://privatepublic-de.github.io/hydrasynth-editor/**
-(or [try the demo](https://privatepublic-de.github.io/hydrasynth-editor/?demo), without a synth)
+**Open the editor: https://justintang2003.github.io/hydrasynth-editor/**
+(or [try the demo](https://justintang2003.github.io/hydrasynth-editor/?demo), without a synth)
 
 Use Chrome, Edge or Firefox (Safari has no Web MIDI), allow MIDI access, click Connect.
 Nothing to install; everything runs in the browser, see the
-[privacy statement](https://privatepublic-de.github.io/hydrasynth-editor/privacy.html).
+[privacy statement](https://justintang2003.github.io/hydrasynth-editor/privacy.html).
 
 The pads under the editor play notes on the synth to audition the patch, with the mouse or the
 computer keyboard: three rows of letters play the three pad rows (on an English layout Z to
