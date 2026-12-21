@@ -77,9 +77,8 @@ panel](docs/screenshots/overview.png)](https://justintang2003.github.io/hydrasyn
   local unsaved edits are discarded, and no confirmation dialog or extra program change is sent.
 - Software-initiated patch changes still ask before discarding unsaved changes.
 - The web app includes the WebSocket bridge endpoint (`src/midi/maxBridge.ts`) used by the companion
-  **Max for Live** device for CoreMIDI SysEx, inline strip state, category metadata and the native
-  macOS category patch menu. The companion device files themselves are maintained separately from
-  this web repository.
+  **Max for Live** devices in [`m4l/`](m4l/) for CoreMIDI SysEx, inline strip state, category
+  metadata and the native macOS category patch menu.
 
 ## How it was made
 
@@ -128,6 +127,67 @@ Close the terminal window to stop it. The same thing from a terminal: `npm start
 
 The port is fixed because the browser remembers the MIDI permission per address.
 `?demo` opens a built-in patch offline.
+
+### Ableton Live / Max for Live (`.amxd`)
+
+The [`m4l/`](m4l/) folder contains the companion **Max for Live** devices for macOS, so you can
+run the full editor directly inside Ableton Live without browser Web MIDI restrictions:
+
+- **`Hydrasynth_Editor.amxd`** (Max MIDI Effect) — compact inline Device View strip with
+  automatable **Macro 1–8** and **Filter 1/2** dials, patch selector with a native macOS
+  category menu (`hydra_patch_menu`), and a floating editor window bridged over Node for Max and
+  a native CoreMIDI helper (`hydra_sysex_bridge`) for full SysEx + NRPN sync.
+- **`Hydrasynth_Scope.amxd`** (Max Audio Effect) — optional companion placed after the
+  instrument (or on the Hydrasynth's audio input track) to stream the track's live waveform to
+  the editor's **OSCILLOSCOPE** panel over `ws://127.0.0.1:39888/scope`.
+- Source & build scripts: `Hydrasynth_Editor.maxpat`, `Hydrasynth_Scope.maxpat`,
+  `build_hydrasynth_editor.py`, `build_hydrasynth_scope.py`, `live_overlays.py`,
+  `hydra_editor_ui.js`, `hydra_sysex_node.js`, `hydra_window_fit.js`,
+  `hydra_scope_capture.js`, `hydra_scope_node.js`, `hydra_sysex_bridge.swift`, and
+  `hydra_patch_menu.swift`.
+
+#### Build & install into Ableton Live (macOS)
+
+Requires [Node.js](https://nodejs.org) and Python 3 (prebuilt `hydra_sysex_bridge` and
+`hydra_patch_menu` binaries are Apple Silicon `arm64`; on Intel Macs, recompile them with
+`swiftc` below):
+
+```sh
+# 1. Build the web app into dist/
+npm install
+npm run build
+
+# 2. (Optional, or required on Intel Macs) Recompile the Swift helpers
+swiftc -O m4l/hydra_sysex_bridge.swift -o m4l/hydra_sysex_bridge
+swiftc -O m4l/hydra_patch_menu.swift   -o m4l/hydra_patch_menu
+
+# 3. Pack the .amxd devices and install them into Ableton's User Library
+python3 m4l/build_hydrasynth_editor.py
+python3 m4l/build_hydrasynth_scope.py
+```
+
+The build scripts install the devices to:
+
+- `~/Music/Ableton/User Library/Presets/MIDI Effects/Max MIDI Effect/Hydrasynth_Editor/`
+- `~/Music/Ableton/User Library/Presets/Audio Effects/Max Audio Effect/Hydrasynth_Scope/`
+
+If you prefer to install manually, copy the `.amxd`, `.maxpat`, `.js`, and helper binaries from
+`m4l/` along with the built `dist/` folder into those directories, and make sure the two helper
+binaries are executable (`chmod +x hydra_sysex_bridge hydra_patch_menu`).
+
+#### Using the devices in Live
+
+1. Drop **Hydrasynth_Editor** onto a MIDI track routed to your Hydrasynth (USB connected).
+2. Click the Device View strip to open the floating full editor window, use the inline
+   Macro/Filter dials directly in Live, or right-click/open the patch selector for the native
+   category menu.
+3. Optionally place **Hydrasynth_Scope** on the same track after the instrument (or on the
+   Hydrasynth's audio return/input track) to feed the live oscilloscope in the editor.
+
+> [!NOTE]
+> The CoreMIDI and native menu helpers are macOS-only. Category metadata is cached at
+> `~/Library/Application Support/Hydrasynth Editor/patch-meta-cache.json` so it persists across
+> device updates.
 
 ## A patch from a recording
 
