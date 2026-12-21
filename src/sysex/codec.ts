@@ -1,5 +1,8 @@
 // The Hydrasynth's SysEx envelope (reverse engineered by Edisyn, see NOTICE):
 //   F0 00 20 2B 00 6F <base64(checksum[4] + info)> F7
+// `00 20 2B` is ASM/Medeli's manufacturer ID; `00 6F` is presumed to be the Hydrasynth's ID.
+// Edisyn uses this one envelope for Desktop, Keyboard and Deluxe Single patches (its notes
+// leave out only the Deluxe's Multi patches); a Deluxe capture should confirm the same ID.
 // checksum = the CRC-32 of info, little-endian, each byte subtracted from 0xFF.
 
 export const SYSEX_HEADER = [0xf0, 0x00, 0x20, 0x2b, 0x00, 0x6f] as const

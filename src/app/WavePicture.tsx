@@ -27,7 +27,7 @@ function WaveSvg({ cycle, line, bars, className, style }: Props & { cycle: Float
   // The cycle drawn edge to edge, its end joined back to its start.
   const points = Array.from({ length: n + 1 }, (_, k) => `${((k / n) * W).toFixed(1)},${(MID - cycle[k % n] * AMP).toFixed(1)}`).join(' ')
   return (
-    <svg className={`wave-picture${className ? ` ${className}` : ''}`} style={style} viewBox={`0 0 ${W} ${H}`} aria-hidden="true">
+    <svg className={`wave-picture${className ? ` ${className}` : ''}`} style={style} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
       {bars.map((fill, k) => (fill === OFF ? null : <rect key={k} x={BAR_X0 + BAR_STEP * k} y={BAR_TOP} width={BAR_W} height={BAR_H} fill={fill} />))}
       <polyline points={points} fill="none" stroke={line} className="wave-picture__line" />
     </svg>

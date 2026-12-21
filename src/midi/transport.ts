@@ -1,4 +1,7 @@
 /** What the session needs from MIDI: whole messages out, whole messages in. */
+import { isMaxJweb } from './maxBridge'
+import { isHydrasynthPortName } from './portName'
+
 export interface MidiTransport {
   send(message: Uint8Array): void
   subscribe(listener: (message: Uint8Array) => void): () => void
@@ -11,6 +14,7 @@ export interface MidiPortPair {
 
 /** Why this page can't use Web MIDI at all, or null when it can (permission is asked later, on Connect). */
 export function webMidiUnavailable(): string | null {
+  if (isMaxJweb()) return null
   if ('requestMIDIAccess' in navigator) return null
   // Browsers only offer Web MIDI on secure pages: a file opened from disk or a plain-http host has none.
   if (!window.isSecureContext) return 'Web MIDI needs the served page: open the editor with the start script, not from disk.'
@@ -22,11 +26,18 @@ export async function requestWebMidi(): Promise<MIDIAccess> {
   return navigator.requestMIDIAccess({ sysex: true })
 }
 
+/**
+ * The synth's ports: the first input named like a Hydrasynth (Desktop "DR", Deluxe, Explorer or
+ * Keyboard), with the output of the same device (same port name) when there is one -- so two
+ * Hydrasynths connected at once aren't mixed -- else the first matching output.
+ */
 export function findHydrasynth(access: MIDIAccess): MidiPortPair | null {
-  const isHydra = (p: MIDIPort) => /hydrasynth/i.test(p.name ?? '')
+  const isHydra = (p: MIDIPort) => isHydrasynthPortName(p.name)
   const input = [...access.inputs.values()].find(isHydra)
-  const output = [...access.outputs.values()].find(isHydra)
-  return input && output ? { input, output } : null
+  if (!input) return null
+  const outputs = [...access.outputs.values()].filter(isHydra)
+  const output = outputs.find((p) => p.name === input.name) ?? outputs[0]
+  return output ? { input, output } : null
 }
 
 export function webMidiTransport({ input, output }: MidiPortPair): MidiTransport {

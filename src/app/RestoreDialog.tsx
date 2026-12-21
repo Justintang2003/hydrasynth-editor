@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { isDeluxePort } from '../midi/portName'
 import { Patch } from '../params/patch'
 import { slotLabel, type RestorePhase } from '../library/restore'
 import { BANK_LETTERS, PATCHES_PER_BANK } from '../sysex/protocol'
@@ -24,6 +25,8 @@ const restorable = (bytes: Uint8Array) => bytes[4] >= MIN_VERSION
 export function RestoreDialog() {
   const restore = useEditor((s) => s.restore)
   const connected = useEditor((s) => s.connection.status === 'connected')
+  const port = useEditor((s) => (s.connection.status === 'connected' ? s.connection.port : ''))
+  const deluxe = isDeluxePort(port)
   const start = useEditor((s) => s.startRestore)
   const cancel = useEditor((s) => s.cancelRestore)
   const saveReplaced = useEditor((s) => s.saveReplaced)
@@ -186,6 +189,11 @@ export function RestoreDialog() {
           {oldCount > 0 && (
             <p className="backup-dialog__note">
               {oldCount} patch{oldCount === 1 ? ' is' : 'es are'} from firmware 1.5 (another format) and can’t be restored here.
+            </p>
+          )}
+          {deluxe && (
+            <p className="backup-dialog__note">
+              Hydrasynth Deluxe: banks A–H are the Single-mode patches; Multi patches (banks M1–M5) aren’t restored here.
             </p>
           )}
           <p className="write-dialog__target">

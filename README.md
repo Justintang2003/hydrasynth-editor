@@ -1,6 +1,8 @@
 # hydrasynth-editor
 
-A patch editor for the ASM Hydrasynth (Desktop first), over USB MIDI.
+A patch editor for the ASM Hydrasynth (Desktop, Deluxe, Explorer, Keyboard), over USB MIDI.
+It edits Single-mode patches (banks A–H); the Hydrasynth Deluxe's Multi patches (banks M1–M5)
+aren't edited or backed up (see the Deluxe note in [docs/FINDINGS.md](docs/FINDINGS.md)).
 
 [![The editor on the Filter 1 page of its demo patch: the module map like the Desktop's panel, a
 filter response curve, knobs with their modulation badges, and pads to play

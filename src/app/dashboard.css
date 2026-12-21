@@ -1,0 +1,2030 @@
+/* Flat, tiled synthmad-style overview dashboard for Hydrasynth SysEx Editor */
+
+.view-switch-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-bottom: 1px solid #2b2b31;
+  background: #141417;
+}
+
+.view-switch-btn {
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border: 1px solid #35353c;
+  border-radius: 3px;
+  background: #1d1d22;
+  color: #a4a7b0;
+  cursor: pointer;
+}
+
+.view-switch-btn[aria-pressed='true'] {
+  border-color: #f18c2e;
+  background: rgba(241, 140, 46, 0.16);
+  color: #f5a04d;
+}
+
+.view-switch-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: #6e717a;
+}
+
+/* Override outer panel padding in overview mode so more fits above the fold */
+.panel--overview {
+  padding: 4px 8px 10px !important;
+  gap: 5px !important;
+}
+/* app.css pulls the heading into the 18px padding/gap of the default panel; in this tight
+   panel that negative margin pushes it over the view-switch bar above (under the MIDI port
+   and Write…) and into the first dashboard row. Keep it inside the panel instead. */
+.panel--overview .patch-heading {
+  margin: 0;
+}
+
+.dash {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  box-sizing: border-box;
+  /* Default Overview dial knob size. Every card's dial knob and the widget box that centres
+     its dropdowns / toggles both derive from this one variable; a card or section that needs
+     another knob size only overrides --dash-dial-size (see .fx-grid4--mini). */
+  --dash-dial-size: 34px;
+}
+
+.dash-main {
+  display: grid;
+  grid-template-columns: 600px minmax(0, 1fr);
+  gap: 5px;
+  align-items: stretch;
+}
+
+.dash-col-left,
+.dash-col-right {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dash-col-right {
+  justify-content: space-between;
+}
+
+.dash-osc-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) 118px 118px 64px;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.dash-osc-row--3 {
+  grid-template-columns: minmax(0, 1.75fr) 64px 112px 118px;
+}
+
+.app--no-pads {
+  padding-bottom: 12px !important;
+}
+
+.view-switch-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.view-switch-right .midi-port,
+.view-switch-right label {
+  font-size: 11px !important;
+  color: #a6aab3 !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  margin: 0 !important;
+}
+
+.view-switch-right select {
+  height: 22px !important;
+  font-size: 11px !important;
+  padding: 0 6px !important;
+}
+
+.dash-knobs--env {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 2px !important;
+  justify-items: center !important;
+  align-items: end !important;
+}
+
+.dash-knobs--lfo {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 3px 2px !important;
+  justify-items: center !important;
+  align-items: end !important;
+}
+
+.dash-env-row,
+.dash-lfo-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+  align-items: stretch;
+}
+
+.dash-filter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 132px;
+  gap: 5px;
+  align-items: stretch;
+}
+
+.dash-fx-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  align-items: stretch;
+}
+
+.dash-filters-col,
+.dash-amp-col,
+.dash-timefx-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dash-bottom {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 0.85fr) /* ARPEGGIATOR */
+    minmax(0, 0.66fr) /* MACROS 1–8 (compressed) */
+    minmax(0, 0.75fr) /* VOICES (compressed) */
+    minmax(0, 0.91fr) /* EXPRESSIVE SOURCES */
+    minmax(0, 0.84fr); /* OSCILLOSCOPE */
+  gap: 5px;
+  align-items: stretch;
+}
+
+.dash-card {
+  background: #18181b;
+  border: 1px solid #2d2d34;
+  border-radius: 6px;
+  padding: 4px 7px 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.dash-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  padding-bottom: 1px;
+}
+
+.dash-card__title,
+.dash-card__title-btn {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  color: #f18c2e;
+  text-transform: uppercase;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.dash-card__title-btn:hover {
+  color: #ffb46b;
+  text-decoration: underline;
+}
+
+/* Embedded live curve screens */
+.dash-plot .screen {
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 1px solid #2a2a30 !important;
+  border-radius: 3px !important;
+  background: #101013 !important;
+  min-height: 0 !important;
+  max-width: none !important;
+}
+
+.dash-plot--osc .screen__graph { height: 50px; width: 100%; display: block; }
+.dash-plot--env .screen__graph { height: 32px; width: 100%; display: block; }
+.dash-plot--lfo .screen__graph { height: 34px; width: 100%; display: block; }
+.dash-plot--flt .screen__graph { height: 44px; width: 100%; display: block; }
+
+/* Grid containers for controls inside cards */
+.dash-knobs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 3px;
+  align-items: flex-start;
+  justify-content: space-evenly;
+}
+
+.dash-knobs--row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: space-evenly;
+  align-items: flex-end;
+}
+
+.dash-knobs--col {
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.dash-knobs--mut {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.dash-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  justify-items: center;
+}
+
+.dash-knobs--env,
+.dash-knobs--lfo {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-evenly;
+  align-items: flex-end;
+  gap: 2px 3px;
+}
+
+.dash-knobs--grid3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 2px;
+  justify-items: center;
+  align-items: end;
+}
+
+/* Override app.css ParamControl styles cleanly (zero overflow!) */
+.dash .param-shell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.dash .param-shell .control {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 1px !important;
+  width: auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  /* Must stay positioned: .mod-badges (app.css) is absolute and anchors to its control. Without
+     this it resolves against the viewport and every stack lands in the window's top-right corner. */
+  position: relative !important;
+}
+
+.dash .param-shell .control__head {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 2px !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-width: 88px;
+  overflow: hidden;
+  white-space: nowrap;
+  flex-wrap: nowrap;
+}
+
+.dash .param-shell .control__label {
+  font-size: 10px !important;
+  line-height: 1.15 !important;
+  letter-spacing: 0.02em !important;
+  color: #a6aab3 !important;
+  text-transform: uppercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Fix dial sizing: scale the SVG itself, not just wrapper! */
+.dash .param-shell .dial {
+  width: auto !important;
+  height: auto !important;
+}
+
+.dash .param-shell .dial__knob {
+  width: var(--dash-dial-size) !important;
+  height: var(--dash-dial-size) !important;
+  display: block !important;
+  flex-shrink: 0 !important;
+}
+
+/* Every widget body (dial, dropdown button, toggle button) sits in a box exactly as tall as
+   this card's dial knob and centred inside it, so on the Overview cards all widget centres in
+   a row share one horizontal line even when dropdowns/toggles are mixed with dials. Labels
+   stay above the box (top-aligned) and value readouts below it, as for a dial. */
+.dash .param-shell .control__widget {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: var(--dash-dial-size);
+  flex: 0 0 auto;
+}
+
+/* Dropdowns / toggles have no readout. Wherever a row mixes them with dials, show the spacer
+   line (invisible) so their tile is exactly as tall as the dials' tile — the dials set the
+   row height, so rows stay level without per-card padding estimates. */
+.dash .param-shell .control__value--spacer {
+  display: block;
+  visibility: hidden;
+}
+
+/* Exceptions: places that don't share a row with dials keep their compact, old layout so
+   they neither grow nor shift the cards they live in (their cards are already at their
+   minimum height — see the ENV / OSC / MUT / bottom rows):
+   - the type dropdown inline in a card header,
+   - the OSC "Mode / Bit" select row above the knobs,
+   - the single Mode / Source dropdown rows of the MUT cards (the .dash-pair rows of dials
+     below them keep the box),
+   - the LFO card's first row (WAVE + Sync toggle; its buttons already match in height),
+   - the ARPEGGIATOR's On / Div / Mode select row above its knobs. */
+.dash .dash-card__head .param-shell .control__widget,
+.dash .osc-selects .param-shell .control__widget,
+.dash .dash-knobs--mut > .param-shell .control__widget,
+.dash .dash-lfo-top .param-shell .control__widget,
+.dash .fx-select-row .param-shell .control__widget {
+  display: contents;
+}
+/* Same for the spacer: only rows that also hold a dial (which sets the tile height) need the
+   dropdown/toggle tile padded out to match it; elsewhere it would only make the row taller. */
+.dash .dash-card__head .param-shell .control__value--spacer,
+.dash .osc-selects .param-shell .control__value--spacer,
+.dash .dash-knobs--mut > .param-shell .control__value--spacer,
+.dash .dash-lfo-top .param-shell .control__value--spacer,
+.dash .fx-select-row .param-shell .control__value--spacer {
+  display: none;
+}
+
+.dash .param-shell .control__value {
+  font-size: 10px !important;
+  line-height: 1.1 !important;
+  color: #e4e6ec !important;
+  max-width: 66px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+}
+
+/* Fix choice dropdowns so they never overflow or push siblings */
+.dash .param-shell .choice {
+  width: 100% !important;
+  max-width: 92px !important;
+}
+
+.dash .param-shell .choice select {
+  position: static !important;
+  width: 100% !important;
+  max-width: 90px !important;
+  min-width: 44px !important;
+  height: 20px !important;
+  font-size: 9px !important;
+  line-height: 1.1 !important;
+  padding: 1px 14px 1px 4px !important;
+  margin: 0 !important;
+  border-radius: 3px !important;
+  box-sizing: border-box !important;
+}
+
+/* Fix toggle buttons */
+.dash .param-shell .toggle__button {
+  position: static !important;
+  min-width: 44px !important;
+  height: 24px !important;
+  padding: 0 8px !important;
+  font-size: 10px !important;
+  line-height: 22px !important;
+  border-radius: 4px !important;
+}
+
+/* Compact mod badges: a single stack hugging the right edge of its own knob, just above the
+   value readout and growing upward, so it stays inside the control/card and clear of the
+   macro depth dot at the knob's top-right. */
+.dash .param-shell .mod-badges {
+  top: auto;
+  bottom: 12px;
+  right: -1px;
+  gap: 0;
+}
+/* Dropdowns and toggles have no value readout to sit above: keep the badge on the caption row
+   instead so it never covers the button's chevron. */
+.dash .param-shell .choice .mod-badges,
+.dash .param-shell .toggle .mod-badges {
+  top: 0;
+  bottom: auto;
+  right: -2px;
+}
+.dash .param-shell .mod-badges,
+.dash .param-shell .control__head .mod-badge {
+  font-size: 7px !important;
+  padding: 0 1.5px !important;
+  line-height: 1 !important;
+}
+.dash .param-shell .mod-badge {
+  background: #141418;
+}
+
+/* ============ Serum-style modulation arc & top-left mini-knob ============ */
+.dial__wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dial__mod-arc {
+  fill: none;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+.dial__mod-arc { stroke-width: 1.7; }
+.dial__mod-arc--matrix { stroke: #36d4ea; }
+.dial__mod-arc--matrix.is-neg { stroke: #3d8bff; }
+.dial__mod-arc--macro { stroke: #c86bff; }
+.dial__mod-arc--macro.is-neg { stroke: #ff5fae; }
+.dial__knob { overflow: visible; }
+
+.dial__mod-ring {
+  position: absolute;
+  left: -6px;
+  top: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.8px solid #36d4ea;
+  background: #141418;
+  box-shadow: 0 0 4px rgba(54, 212, 234, 0.45);
+  cursor: ns-resize;
+  z-index: 3;
+  box-sizing: border-box;
+}
+
+.dial__mod-ring--matrix { left: -7px; top: -5px; border-color: #36d4ea; box-shadow: 0 0 4px rgba(54, 212, 234, 0.5); }
+.dial__mod-ring--matrix.is-neg { border-color: #3d8bff; box-shadow: 0 0 4px rgba(61, 139, 255, 0.5); }
+.dial__mod-ring--macro { left: auto; right: -7px; top: -5px; border-color: #c86bff; box-shadow: 0 0 4px rgba(200, 107, 255, 0.5); }
+.dial__mod-ring--macro.is-neg { border-color: #ff5fae; box-shadow: 0 0 4px rgba(255, 95, 174, 0.5); }
+
+.dial__mod-ring:hover {
+  transform: scale(1.18);
+}
+
+/* ============ Tidy 2-row grids: Delay, Reverb, LFO, ARP, Macros, Voices ============ */
+.dash-lfo-card {
+  justify-content: space-between;
+}
+
+.dash-lfo-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) auto;
+  gap: 2px;
+  align-items: start;
+}
+
+.dash-lfo-bot {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  justify-items: center;
+  align-items: start;
+}
+
+/* ============ Delay / Reverb / Pre FX / Post FX: 4-per-row control grid ============ */
+.fx-select-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px;
+  gap: 4px 6px;
+  align-items: start;
+}
+.fx-select-row--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.fx-select-row .param-shell {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  align-items: stretch !important;
+}
+.fx-select-row .param-shell .control {
+  width: 100% !important;
+  align-items: stretch !important;
+}
+.fx-select-row .param-shell .control__head {
+  justify-content: center !important;
+  max-width: none;
+}
+.fx-select-row .param-shell .choice {
+  width: 100% !important;
+  max-width: none !important;
+}
+.fx-select-row .param-shell .choice__btn {
+  width: 100% !important;
+  height: 24px !important;
+  font-size: 10.5px !important;
+  padding: 0 8px !important;
+}
+.fx-select-row .param-shell .toggle {
+  align-items: center !important;
+}
+.fx-select-row .param-shell .toggle__button {
+  width: 100% !important;
+  min-width: 0 !important;
+  height: 24px !important;
+  padding: 0 4px !important;
+  margin: 0 !important;
+  font-size: 10px !important;
+  line-height: 22px !important;
+  border-radius: 4px !important;
+}
+
+/* Uniform 4-column grid: dials, dropdowns and toggles in equal tiles (4 per row, centred). */
+.fx-grid4 {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 4px 2px;
+  width: 100%;
+}
+.fx-grid4 > .param-shell {
+  flex: 0 0 calc(25% - 2px);
+  max-width: calc(25% - 2px);
+  min-width: 0;
+  align-items: center !important;
+}
+.fx-grid4 > .param-shell .control {
+  width: 100% !important;
+  align-items: center !important;
+}
+.fx-grid4 > .param-shell .control__head {
+  max-width: 100%;
+}
+.fx-grid4 > .param-shell .choice,
+.fx-grid4 > .param-shell .toggle {
+  width: 100% !important;
+  align-items: center !important;
+}
+.fx-grid4 > .param-shell .choice__btn {
+  width: 100% !important;
+  max-width: 120px !important;
+  height: 24px !important;
+  font-size: 10.5px !important;
+  padding: 0 7px !important;
+}
+.fx-grid4 > .param-shell .toggle__button {
+  min-width: 62px !important;
+  height: 24px !important;
+  font-size: 10px !important;
+  line-height: 22px !important;
+}
+.fx-grid4 .fx-bypass-note {
+  flex: 0 0 calc(50% - 6px);
+  max-width: calc(50% - 6px);
+  align-self: center;
+  padding: 9px 10px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: #8a8e98;
+  text-align: center;
+  border: 1px dashed #2f2f37;
+  border-radius: 4px;
+  box-sizing: border-box;
+}
+
+/* ARPEGGIATOR: select row + its six knobs in 6 equal columns. */
+.fx-knob-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px 2px;
+  justify-items: center;
+  align-items: start;
+}
+.fx-knob-grid .param-shell {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  align-items: center !important;
+}
+.fx-knob-grid .param-shell .control {
+  align-items: center !important;
+}
+
+.dash-fx-row {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  align-items: stretch;
+  min-width: 0;
+}
+.dash-fx-row .dash-amp-card .dash-knobs--row {
+  flex: 1;
+  align-items: center;
+  align-content: center;
+  gap: 2px;
+}
+.dash-fx-row .dash-amp-card .param-shell .dial__knob {
+  width: 32px !important;
+  height: 32px !important;
+}
+
+/* FILTER 1 / FILTER 2: 6 controls in a row under the (now full-width) response plot. */
+.dash-knobs--flt {
+  display: grid !important;
+  grid-template-columns: minmax(72px, 1.18fr) repeat(5, minmax(0, 1fr)) !important;
+  gap: 4px 2px !important;
+  align-items: start !important;
+  justify-items: center !important;
+}
+.dash-knobs--flt .param-shell {
+  width: 100%;
+  align-items: center !important;
+}
+.dash-knobs--flt .param-shell .choice {
+  width: 100% !important;
+  max-width: 108px !important;
+}
+.dash-knobs--flt .param-shell .choice__btn {
+  width: 100% !important;
+  height: 24px !important;
+  font-size: 10px !important;
+  padding: 0 6px !important;
+}
+
+/* Custom Choice popover (fixes Max/Live jweb native <select> auto-close bug) */
+.choice__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  min-width: 48px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid #383842;
+  border-radius: 3px;
+  background: #121215;
+  color: #e4e6ec;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.choice__btn:hover {
+  border-color: #f18c2e;
+}
+
+.choice__btn-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.choice__chev {
+  font-size: 9px;
+  color: #8a8e98;
+  flex-shrink: 0;
+}
+
+.choice__popover {
+  position: fixed;
+  z-index: 9999;
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 3px;
+  background: #1a1a1f;
+  border: 1px solid #44444f;
+  border-radius: 4px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+}
+
+.choice__opt {
+  text-align: left;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #dce0e8;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.choice__opt:hover {
+  background: rgba(241, 140, 46, 0.22);
+  color: #fff;
+}
+
+.choice__opt--active {
+  background: rgba(241, 140, 46, 0.34);
+  color: #ffb166;
+  font-weight: 600;
+}
+
+.dash .param-shell .choice__btn {
+  height: 24px !important;
+  font-size: 10.5px !important;
+  padding: 0 7px !important;
+}
+
+.dash-grid4x2 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px 4px;
+  justify-items: center;
+  align-items: start;
+}
+
+/* ============ Ableton Wavetable-style Mod Matrix ============ */
+.wt-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px;
+}
+
+.wt-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #18181b;
+  border: 1px solid #2d2d34;
+  border-radius: 5px;
+  padding: 8px 10px;
+}
+
+.wt-stats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wt-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: #f18c2e;
+  background: rgba(241, 140, 46, 0.14);
+  border: 1px solid rgba(241, 140, 46, 0.45);
+  border-radius: 3px;
+  padding: 2px 8px;
+}
+
+.wt-hint {
+  font-size: 11px;
+  color: #7c8089;
+}
+
+.wt-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wt-add select {
+  height: 24px;
+  font-size: 11px;
+  background: #121215;
+  color: #e4e6ec;
+  border: 1px solid #35353d;
+  border-radius: 3px;
+  padding: 0 6px;
+  max-width: 170px;
+}
+
+.wt-arrow {
+  color: #6e717a;
+  font-size: 12px;
+}
+
+.wt-btn {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 3px;
+  border: 1px solid #3a3a42;
+  background: #202026;
+  color: #d4d7df;
+  cursor: pointer;
+}
+
+.wt-btn:hover:not(:disabled) {
+  background: #2a2a32;
+}
+
+.wt-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.wt-btn--accent {
+  border-color: #f18c2e;
+  background: rgba(241, 140, 46, 0.18);
+  color: #f7a759;
+}
+
+.wt-btn--tiny {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 10px;
+}
+
+.wt-empty {
+  padding: 36px 16px;
+  text-align: center;
+  color: #8a8e98;
+  background: #161619;
+  border: 1px dashed #32323a;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+
+.wt-grid-scroll {
+  overflow-x: auto;
+  background: #151518;
+  border: 1px solid #2d2d34;
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.wt-grid {
+  border-collapse: separate;
+  border-spacing: 3px;
+  width: 100%;
+  min-width: 560px;
+}
+
+.wt-corner {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: #8a8e98;
+  padding: 6px 10px;
+  min-width: 150px;
+  border-bottom: 1px solid #2e2e36;
+}
+
+.wt-col {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 6px 8px;
+  min-width: 96px;
+  text-align: center;
+  background: #1c1c21;
+  border-radius: 3px 3px 0 0;
+  border-bottom: 2px solid #555;
+  white-space: nowrap;
+}
+
+.wt-col--env   { color: #36d4ea; border-bottom-color: #29b8cc; }
+.wt-col--lfo   { color: #f59c42; border-bottom-color: #e0822a; }
+.wt-col--expr  { color: #b195fa; border-bottom-color: #8b6ce6; }
+.wt-col--macro { color: #43dfba; border-bottom-color: #2bb997; }
+.wt-col--misc  { color: #b8bcc7; border-bottom-color: #6b707d; }
+
+.wt-row-head {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: #e6d6c3;
+  background: #1e1e23;
+  padding: 0 10px;
+  height: 36px;
+  border-radius: 3px;
+  white-space: nowrap;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wt-cell {
+  position: relative;
+  width: 100%;
+  height: 36px;
+  border-radius: 3px;
+  border: 1px solid #2c2c34;
+  background: #202026;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.wt-cell--empty {
+  cursor: pointer;
+  color: transparent;
+  padding: 0;
+}
+
+.wt-cell--empty:hover {
+  background: #292931;
+  border-color: #464652;
+  color: #9ba0ad;
+}
+
+.wt-cell__plus {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.wt-cell--active {
+  cursor: ns-resize;
+  background: #1a1a20;
+}
+
+.wt-cell--pos { border-color: rgba(241, 140, 46, 0.55); }
+.wt-cell--neg { border-color: rgba(54, 212, 234, 0.55); }
+
+.wt-cell__bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+
+.wt-cell__bar--pos { background: rgba(241, 140, 46, 0.30); }
+.wt-cell__bar--neg { background: rgba(54, 212, 234, 0.30); }
+
+.wt-cell__val {
+  position: relative;
+  z-index: 1;
+  font-size: 11px;
+  font-weight: 700;
+  color: #f4f5f8;
+  pointer-events: none;
+}
+
+.wt-cell__slot {
+  position: absolute;
+  left: 4px;
+  bottom: 1px;
+  font-size: 7.5px;
+  color: rgba(255, 255, 255, 0.42);
+  pointer-events: none;
+}
+
+.wt-cell__clear {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.45);
+  font-size: 11px;
+  line-height: 12px;
+  cursor: pointer;
+  z-index: 2;
+  opacity: 0;
+}
+
+.wt-cell--active:hover .wt-cell__clear {
+  opacity: 1;
+}
+
+.wt-cell__clear:hover {
+  background: rgba(255, 80, 80, 0.35);
+  color: #fff;
+}
+
+/* A mod-matrix route whose own depth is modulated: live value in the background graphic,
+   corner rings (same look / drag behaviour as the dial rings on the overview). */
+.wt-cell--modulated {
+  overflow: visible;
+  z-index: 4;
+}
+.wt-cell__live {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(255, 255, 255, 0.5);
+  pointer-events: none;
+  z-index: 1;
+}
+.wt-mod-ring {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.8px solid #36d4ea;
+  background: #141418;
+  box-shadow: 0 0 4px rgba(54, 212, 234, 0.5);
+  cursor: ns-resize;
+  z-index: 6;
+  box-sizing: border-box;
+}
+.wt-mod-ring--matrix { left: -5px; top: -5px; border-color: #36d4ea; box-shadow: 0 0 4px rgba(54, 212, 234, 0.5); }
+.wt-mod-ring--matrix.is-neg { border-color: #3d8bff; box-shadow: 0 0 4px rgba(61, 139, 255, 0.5); }
+.wt-mod-ring--macro { right: -5px; top: -5px; border-color: #c86bff; box-shadow: 0 0 4px rgba(200, 107, 255, 0.5); }
+.wt-mod-ring--macro.is-neg { border-color: #ff5fae; box-shadow: 0 0 4px rgba(255, 95, 174, 0.5); }
+.wt-mod-ring:hover { transform: scale(1.18); }
+
+.wt-slot-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 6px;
+  background: #161619;
+  border: 1px solid #2d2d34;
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.wt-slot-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 10px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 3px;
+  background: #1c1c21;
+  min-width: 0;
+}
+
+/* Compact controls inside a slot row: small 24 px depth dial with its value beside it,
+   slim source / target dropdowns that shrink to fit the row instead of stretching it. */
+.wt-slot-row .param-shell { display: flex; align-items: center; min-width: 0; }
+.wt-slot-row .param-shell .control {
+  display: flex; flex-direction: row; align-items: center; gap: 4px;
+  width: auto; min-width: 0;
+}
+.wt-slot-row .param-shell .control__head { display: none !important; }
+.wt-slot-row .param-shell .choice { width: 100%; min-width: 0; max-width: none; }
+.wt-slot-row .param-shell .choice__btn {
+  width: 100%; min-width: 0 !important; max-width: none !important;
+  height: 20px !important; font-size: 9.5px !important; padding: 0 4px !important;
+}
+.wt-slot-row .param-shell .choice__chev { font-size: 7px; }
+.wt-slot-row .param-shell .dial__knob { width: 24px !important; height: 24px !important; flex-shrink: 0; }
+.wt-slot-row .param-shell .control__value { font-size: 9px !important; max-width: 40px; }
+.wt-slot-row .param-shell .dial__mod-ring { width: 7px; height: 7px; border-width: 1.5px; left: -4px; top: -3px; }
+.wt-slot-row .param-shell .dial__mod-ring--macro { left: auto; right: -4px; top: -3px; }
+.wt-slot-row .wt-slot-num { font-size: 9.5px; }
+.wt-slot-row .wt-btn--tiny { height: 20px; padding: 0 6px; font-size: 9px; }
+
+.wt-slot-row--active {
+  border: 1px solid rgba(241, 140, 46, 0.3);
+}
+
+.wt-slot-num {
+  font-size: 10px;
+  color: #7c8089;
+  font-weight: 700;
+}
+
+/* ============ Macro Assign view + Undo bar ============ */
+.wt-badge--macro { color: #c86bff; background: rgba(200,107,255,.14); border-color: rgba(200,107,255,.5); }
+.wt-col--macro { color: #d9a6ff; border-bottom-color: #c86bff; min-width: 92px; }
+.ma-head { display: table-cell; padding: 4px 4px 6px; vertical-align: top; }
+.ma-head .param-shell { margin: 0 auto !important; }
+.ma-name { width: 84px; height: 18px; margin-top: 2px; text-align: center; font-size: 10px; font-weight: 700; color: #f1e3ff; background: #121215; border: 1px solid #35353d; border-radius: 3px; }
+.ma-name:focus { outline: none; border-color: #c86bff; }
+.ma-count { display: block; margin-top: 2px; font-size: 9px; color: #8a8e98; }
+.ma-count--full { color: #ff7a7a; font-weight: 700; }
+.ma-rowname { overflow: hidden; text-overflow: ellipsis; }
+.wt-row-head { position: relative; padding-right: 22px; }
+.ma-rowclear { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; border: 0; border-radius: 3px; background: transparent; color: rgba(255,255,255,.35); cursor: pointer; font-size: 12px; line-height: 14px; }
+.ma-rowclear:hover { background: rgba(255,80,80,.35); color: #fff; }
+.wt-cell--mpos { border-color: rgba(200,107,255,.6); }
+.wt-cell--mneg { border-color: rgba(255,95,174,.6); }
+.wt-cell__bar--mpos { background: rgba(200,107,255,.34); }
+.wt-cell__bar--mneg { background: rgba(255,95,174,.34); }
+.ma-notice { padding: 6px 10px; font-size: 11px; color: #ffb4b4; background: rgba(255,80,80,.1); border: 1px solid rgba(255,80,80,.35); border-radius: 4px; }
+.ma-picker { position: fixed; z-index: 9999; width: 250px; display: flex; flex-direction: column; gap: 4px; padding: 6px; background: #1a1a1f; border: 1px solid #44444f; border-radius: 5px; box-shadow: 0 8px 24px rgba(0,0,0,.65); }
+.ma-picker__search { height: 24px; padding: 0 8px; font-size: 11px; color: #e4e6ec; background: #121215; border: 1px solid #383842; border-radius: 3px; }
+.ma-picker__search:focus { outline: none; border-color: #f18c2e; }
+.ma-picker__list { display: flex; flex-direction: column; max-height: 270px; overflow-y: auto; }
+.ma-picker__none { padding: 8px; font-size: 11px; color: #7c8089; }
+.undo-bar { display: inline-flex; gap: 4px; margin-right: 8px; }
+.undo-btn { height: 22px; max-width: 220px; padding: 0 9px; font-size: 11px; font-weight: 600; color: #d4d7df; background: #202026; border: 1px solid #3a3a42; border-radius: 3px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.undo-btn:hover:not(:disabled) { border-color: #f18c2e; color: #ffb166; }
+.undo-btn:disabled { opacity: .38; cursor: default; }
+
+/* ============ Enhanced right-click modulation menu + row highlight ============ */
+.param-menu__active { display: flex; flex-direction: column; gap: 2px; margin-bottom: 4px; }
+.param-menu__section { margin: 2px 6px; font-size: 9.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #8a8e98; }
+.param-menu__jump { display: flex !important; align-items: center !important; gap: 6px !important; text-align: left !important; }
+/* Full source names ("Matrix 4", "Macro 5"): wide enough to fit without clipping. */
+.param-menu__pill { display: inline-block; width: auto; min-width: 0; white-space: nowrap; text-align: center; padding: 1px 5px; border-radius: 3px; font-size: 9.5px; font-weight: 700; line-height: 1.35; letter-spacing: .01em; flex-shrink: 0; box-sizing: border-box; }
+.param-menu__pill--matrix { background: rgba(54,212,234,.2); color: #5ce6fa; border: 1px solid rgba(54,212,234,.5); }
+.param-menu__pill--macro  { background: rgba(200,107,255,.22); color: #dfa8ff; border: 1px solid rgba(200,107,255,.55); }
+.param-menu__desc { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+
+.wt-row--highlight .wt-row-head { box-shadow: inset 3px 0 0 #36d4ea; background: rgba(54,212,234,.14); color: #fff; }
+.wt-row--highlight-macro .wt-row-head { box-shadow: inset 3px 0 0 #c86bff; background: rgba(200,107,255,.16); color: #fff; }
+.wt-td--highlight .wt-cell--active { box-shadow: 0 0 0 2px #36d4ea, 0 0 12px rgba(54,212,234,.55); }
+.wt-td--highlight-macro .wt-cell--active { box-shadow: 0 0 0 2px #c86bff, 0 0 12px rgba(200,107,255,.55); }
+
+/* ============ 2-level categorized Target/Source picker ============ */
+.cat-trigger { display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 120px; max-width: 190px; height: 24px; padding: 0 8px; font-size: 11px; color: #e4e6ec; background: #121215; border: 1px solid #35353d; border-radius: 3px; cursor: pointer; }
+.cat-trigger:hover { border-color: #f18c2e; }
+.cat-trigger__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-trigger__chev { color: #8a8e98; font-size: 9px; }
+
+.cat-pop { position: fixed; z-index: 9999; width: 360px; max-height: 320px; display: flex; flex-direction: column; gap: 5px; padding: 6px; background: #1a1a1f; border: 1px solid #44444f; border-radius: 6px; box-shadow: 0 12px 32px rgba(0,0,0,.72); }
+.cat-pop__search { height: 24px; padding: 0 8px; font-size: 11px; color: #e4e6ec; background: #121215; border: 1px solid #383842; border-radius: 3px; }
+.cat-pop__search:focus { outline: none; border-color: #f18c2e; }
+.cat-pop__cols { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 4px; max-height: 270px; min-height: 180px; }
+.cat-pop__cats, .cat-pop__items, .cat-pop__searchlist { display: flex; flex-direction: column; overflow-y: auto; gap: 1px; max-height: 270px; }
+.cat-pop__cats { border-right: 1px solid #2e2e36; padding-right: 4px; }
+.cat-cat { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 4px 6px; border: 0; border-radius: 3px; background: transparent; color: #b8bcc7; font-size: 10.5px; text-align: left; cursor: pointer; }
+.cat-cat:hover, .cat-cat.is-active { background: rgba(241,140,46,.18); color: #ffb973; font-weight: 600; }
+.cat-cat__arrow { margin-left: auto; opacity: .6; }
+.cat-cat__cnt { font-size: 9px; color: #6e717a; min-width: 14px; text-align: right; }
+.cat-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; border: 0; border-radius: 3px; background: transparent; color: #e4e6ec; font-size: 11px; text-align: left; cursor: pointer; white-space: nowrap; }
+.cat-item:hover { background: rgba(241,140,46,.22); color: #fff; }
+.cat-item.is-active { background: rgba(241,140,46,.34); color: #ffb166; font-weight: 600; }
+.cat-item__tag { font-size: 9px; color: #7c8089; }
+
+/* ============ OSC cards: 2 selects on top + all 5 knobs in one balanced row ============ */
+.dash-osc-card { gap: 5px; }
+.osc-selects {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+  justify-items: center;
+  align-items: start;
+}
+.osc-selects--one { grid-template-columns: minmax(0, 1fr); }
+.osc-selects .param-shell {
+  width: 100%;
+  max-width: 126px;
+  min-width: 0;
+  justify-self: center;
+}
+.osc-selects .param-shell .choice {
+  width: 100% !important;
+  max-width: 126px !important;
+}
+.osc-selects .param-shell .choice__btn {
+  width: 100% !important;
+  height: 24px !important;
+  font-size: 10.5px !important;
+  padding: 0 8px !important;
+}
+.osc-knobs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px 2px;
+  justify-items: center;
+  align-items: start;
+}
+.osc-knobs--four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.osc-dim { display: flex; justify-content: center; width: 100%; min-width: 0; transition: opacity .15s ease; }
+.osc-dim.is-dim { opacity: .42; }
+.osc-dim.is-dim:hover { opacity: .88; }
+
+/* ============ Resizable plugin window: the zoomed app stretches to fill the jweb viewport ============ */
+.app.app--fit {
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 12px 10px !important;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+.app.app--fit .panel--overview {
+  flex: 1 0 auto;
+  align-content: start;
+}
+body:has(.app--fit) {
+  overflow-x: hidden;
+}
+
+/* NOISE / RING: four controls in a compact 2x2 grid inside their narrow cards. */
+.dash-noise-card .dash-knobs--col,
+.dash-ring-card .dash-knobs--col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 2px;
+  justify-items: center;
+  align-items: start;
+}
+.dash-noise-card .param-shell,
+.dash-ring-card .param-shell { width: 100%; }
+
+/* Compact top chrome in the window-fitted plugin view */
+.app.app--fit .patch-bar {
+  height: 46px !important;
+}
+.app.app--fit .view-switch-bar {
+  padding: 2px 10px;
+}
+.app.app--fit .view-switch-btn {
+  padding: 2px 10px;
+}
+
+/* Overview oscillator plots: fixed height, wave stretches across the card width */
+.dash-plot--osc .screen__wave { height: 88px; width: 100%; display: block; }
+.dash-plot--osc .screen__morph { height: 88px; aspect-ratio: auto; }
+
+/* The toggle in a 4-per-row FX grid sits flush like the other controls */
+.fx-grid4 > .param-shell .toggle__button { margin: 0 !important; }
+
+/* Left column: let the three OSC rows share the full height of the right column */
+.dash-col-left { justify-content: space-between; }
+.dash-col-left .dash-osc-row { flex: 1 1 0; }
+.dash-osc-card .dash-plot { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
+.dash-osc-card .dash-plot .screen { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.dash-osc-card .dash-plot .screen__wave { flex: 1 1 0; height: 86px !important; min-height: 86px; width: 100%; }
+.dash-osc-card .dash-plot .screen__morph { flex: 1 1 0; height: 86px !important; min-height: 86px; }
+.dash-mut-card .dash-knobs--mut { flex: 1; justify-content: space-evenly; }
+.dash-mix-col .dash-knobs--col { flex: 1; justify-content: space-evenly; }
+.dash-noise-card .dash-knobs--col, .dash-ring-card .dash-knobs--col { flex: 1; align-content: space-evenly; }
+
+/* Compact FILTER 1 / FILTER 2 (ENV-sized cards) with AMP beside them */
+.dash-filter-row .dash-amp-card .dash-knobs--row {
+  flex: 1; align-items: center; align-content: center; justify-content: space-evenly; gap: 2px;
+}
+.dash-filter-row .dash-amp-card .param-shell .dial__knob {
+  width: 30px !important; height: 30px !important;
+}
+.dash-knobs--flt .param-shell .choice__btn { font-size: 9.5px !important; padding: 0 4px !important; }
+
+/* LFO cards: compact two-row controls (slim toggle / dropdown) sharing the card's 34 px dials.
+   The WAVE dropdown (top row) and TRIG dropdown (bottom row) match the Sync toggle's height
+   and text size, so the two top-row buttons read as a pair. */
+.dash-lfo-top .param-shell .toggle { align-items: center !important; }
+.dash-lfo-top .param-shell .toggle__button {
+  height: 22px !important; min-width: 46px !important; padding: 0 6px !important;
+  margin: 0 !important; font-size: 9.5px !important; line-height: 20px !important;
+}
+.dash-lfo-top .param-shell .choice__btn {
+  height: 22px !important; font-size: 9.5px !important; padding: 0 6px !important;
+}
+.dash-lfo-bot .param-shell .choice__btn { height: 22px !important; font-size: 9.5px !important; padding: 0 4px !important; }
+
+/* ============ Middle band between ENV and LFO: five narrow columns like the web GUI ============ */
+.dash-mid-band {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+  align-items: stretch;
+}
+.band-col { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.band-col--center { justify-content: center; }
+
+/* Compact type dropdowns in card headers (filters, delay, reverb, pre/post fx) */
+.band-col .dash-card__head .param-shell { display: flex !important; flex-direction: row !important; }
+.band-col .dash-card__head .param-shell .control { flex-direction: row !important; }
+.band-col .dash-card__head .param-shell .control__head { display: none !important; }
+.band-col .dash-card__head .param-shell .choice { width: auto !important; max-width: 100px !important; }
+.band-col .dash-card__head .param-shell .choice__btn {
+  width: auto !important; max-width: 100px !important; height: 17px !important;
+  font-size: 9px !important; padding: 0 4px !important; border-radius: 3px !important; gap: 3px;
+}
+.band-col .dash-card__head .choice__chev { font-size: 7px; }
+
+/* FILTER mini cards: small plot + five mini knobs */
+.dash-flt-card .dash-plot--flt .screen__graph { height: 36px; }
+.dash-knobs--flt-mini {
+  display: grid !important;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px 1px;
+  justify-items: center;
+  align-items: start;
+}
+.dash-knobs--flt-mini .param-shell { width: 100%; align-items: center !important; }
+.dash-flt-card .control__label { font-size: 8.5px !important; }
+.dash-flt-card .control__value { font-size: 8.5px !important; max-width: 42px; }
+.dash-flt-card .dial__mod-ring { width: 8px; height: 8px; border-width: 1.5px; }
+.dash-flt-card .dial__mod-ring--matrix { left: -5px; top: -4px; }
+.dash-flt-card .dial__mod-ring--macro { right: -5px; top: -4px; }
+
+/* DELAY / REVERB: 3-per-row mini grid */
+.fx-grid3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 2px;
+  justify-items: center;
+  align-items: start;
+}
+.fx-grid3 .param-shell { width: 100%; align-items: center !important; }
+.fx-grid3 .param-shell .control { align-items: center !important; }
+.fx-grid3 .control__label { font-size: 9px !important; }
+.fx-grid3 .control__value { font-size: 9px !important; max-width: 46px; }
+.fx-grid3 .param-shell .toggle { width: 100% !important; align-items: center !important; }
+.fx-grid3 .param-shell .toggle__button {
+  min-width: 0 !important; width: 100% !important; max-width: 58px; height: 22px !important;
+  margin: 0 !important; padding: 0 4px !important; font-size: 9px !important; line-height: 20px !important;
+}
+
+/* AMP in the band: three compact knobs */
+.band-col .dash-amp-card .dash-knobs--row { flex: 1; align-items: center; align-content: center; justify-content: space-evenly; gap: 2px; }
+.band-col .dash-amp-card .param-shell .dial__knob { width: 30px !important; height: 30px !important; }
+
+/* PRE / POST FX mini 4-per-row grid (card ~ one ENV column wide). Smaller 30 px dials; the
+   widget box for its dropdowns/toggles follows --dash-dial-size, so set it on the grid. */
+.fx-grid4--mini {
+  --dash-dial-size: 30px;
+}
+.fx-grid4--mini > .param-shell { flex: 0 0 calc(25% - 2px); max-width: calc(25% - 2px); }
+.fx-grid4--mini > .param-shell .control__head { max-width: 100%; }
+.fx-grid4--mini > .param-shell .control__label { font-size: 8.5px !important; }
+.fx-grid4--mini > .param-shell .control__value { font-size: 8.5px !important; max-width: 40px; }
+.fx-grid4--mini > .param-shell .choice__btn {
+  height: 20px !important; font-size: 8.5px !important; padding: 0 3px !important; max-width: 100% !important;
+}
+.fx-grid4--mini > .param-shell .toggle__button {
+  min-width: 0 !important; width: 100% !important; max-width: 46px; height: 20px !important;
+  margin: 0 !important; padding: 0 2px !important; font-size: 8.5px !important; line-height: 18px !important;
+}
+.fx-grid4--mini .fx-bypass-note { flex: 1 1 auto; max-width: none; padding: 7px 6px; font-size: 9px; }
+
+/* Right column: stretch the three zones (ENV row / middle band / LFO row) so they line up with
+   the left column's OSC rows, like the web GUI (plots grow, stacked cards share the height). */
+.dash-col-right { justify-content: flex-start; gap: 5px; }
+/* One card, two stacked cards, one card: share the column height 1 : 2 : 1 so every right-hand
+   zone lines up with the left-hand OSC rows, as on the web GUI. */
+.dash-col-right > .dash-env-row { flex: 1 1 0; }
+.dash-col-right > .dash-mid-band { flex: 2 1 0; }
+.dash-col-right > .dash-lfo-row { flex: 1 1 0; }
+
+.dash-env-card .dash-plot,
+.dash-lfo-card .dash-plot,
+.dash-flt-card .dash-plot { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
+.dash-env-card .dash-plot .screen,
+.dash-lfo-card .dash-plot .screen,
+.dash-flt-card .dash-plot .screen { flex: 1; display: flex; flex-direction: column; }
+.dash-env-card .dash-plot .screen__graph { flex: 1 1 auto; height: auto !important; min-height: 32px; width: 100%; }
+.dash-lfo-card .dash-plot .screen__graph { flex: 1 1 auto; height: auto !important; min-height: 34px; width: 100%; }
+.dash-flt-card .dash-plot .screen__graph { flex: 1 1 auto; height: auto !important; min-height: 36px; width: 100%; }
+
+.band-col:not(.band-col--center) > .dash-card { flex: 1 1 0; }
+.dash-dly-card .fx-grid3,
+.dash-rev-card .fx-grid3 { flex: 1; align-content: space-evenly; }
+
+/* In the mini PRE/POST FX grid a dropdown (Preset / Sidechain) spans two cells so its name
+   stays readable: row 1 = dropdown + two knobs, row 2 = four knobs/toggles. */
+.fx-grid4--mini > .param-shell:has(.choice__btn) { flex-basis: calc(50% - 2px); max-width: calc(50% - 2px); }
+.fx-grid4--mini > .param-shell:has(.choice__btn) .choice__btn { max-width: 100% !important; }
+/* Lo-Fi / Tremolo: the second choice (LFO Shape / Filter Type) takes one cell so Mix moves up
+   into the same second row, keeping the card at two rows. */
+.fx-grid4--mini.fx-grid4--two-selects > .param-shell:has(.choice__btn) ~ .param-shell:has(.choice__btn) {
+  flex-basis: calc(25% - 2px);
+  max-width: calc(25% - 2px);
+}
+.fx-grid4--mini.fx-grid4--two-selects > .param-shell:has(.choice__btn) ~ .param-shell:has(.choice__btn) .choice__btn {
+  font-size: 8px !important;
+  padding: 0 2px !important;
+  gap: 1px;
+}
+.fx-grid4--mini.fx-grid4--two-selects > .param-shell:has(.choice__btn) ~ .param-shell:has(.choice__btn) .choice__chev {
+  font-size: 6px;
+}
+
+/* ============ Mid band v2: FILTER 1 | FILTER 2 big and side by side with AMP beneath;
+   DELAY | REVERB over PRE FX | POST FX (2×2) on the right ============ */
+.dash-mid-band {
+  grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
+  gap: 5px;
+}
+.band-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 5px;
+  min-width: 0;
+  min-height: 0;
+}
+.band-filters > .dash-amp-card { grid-column: 1 / -1; }
+.dash-fx-quad {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Type dropdowns in the band's card headers */
+.dash-mid-band .dash-card__head .param-shell { display: flex !important; flex-direction: row !important; }
+.dash-mid-band .dash-card__head .param-shell .control { flex-direction: row !important; }
+.dash-mid-band .dash-card__head .param-shell .control__head { display: none !important; }
+.dash-mid-band .dash-card__head .param-shell .choice { width: auto !important; max-width: 112px !important; }
+.dash-mid-band .dash-card__head .param-shell .choice__btn {
+  width: auto !important; max-width: 112px !important; height: 19px !important;
+  font-size: 10px !important; padding: 0 5px !important; border-radius: 3px !important; gap: 3px;
+}
+.dash-mid-band .dash-card__head .choice__chev { font-size: 8px; }
+
+/* Bigger FILTER cards (side by side): larger plot */
+.dash-flt-card .control__label { font-size: 10px !important; }
+.dash-flt-card .control__value { font-size: 10px !important; max-width: 60px; }
+.dash-flt-card .dial__mod-ring { width: 10px; height: 10px; border-width: 1.8px; }
+.dash-flt-card .dial__mod-ring--matrix { left: -7px; top: -5px; }
+.dash-flt-card .dial__mod-ring--macro { right: -7px; top: -5px; }
+.dash-knobs--flt-mini { gap: 3px 1px; }
+
+/* AMP as a slim strip below both filters (dials use the default --dash-dial-size) */
+.band-filters .dash-amp-card { flex: 0 0 auto; }
+.band-filters .dash-amp-card .dash-knobs--row { align-items: center; justify-content: space-evenly; gap: 4px; }
+
+/* 2×2 FX cards: slightly larger controls now that each card has more room */
+.dash-fx-quad .dash-fx-card .fx-grid4 { flex: 1; align-content: space-evenly; }
+.fx-grid4--mini > .param-shell .control__label { font-size: 9px !important; }
+.fx-grid4--mini > .param-shell .control__value { font-size: 9px !important; max-width: 46px; }
+.fx-grid4--mini > .param-shell .choice__btn { height: 22px !important; font-size: 9px !important; padding: 0 4px !important; }
+.fx-grid4--mini > .param-shell .toggle__button { height: 22px !important; font-size: 9px !important; line-height: 20px !important; max-width: 54px; }
+.fx-grid3 .control__label { font-size: 9.5px !important; }
+.fx-grid3 .control__value { font-size: 9.5px !important; max-width: 52px; }
+
+/* ============ Filter plots shrink beside Vel Env / Keytrack; band height balanced ============ */
+.dash-mid-band {
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+}
+.dash-col-right > .dash-env-row { flex: 1 1 0; }
+.dash-col-right > .dash-mid-band { flex: 1.45 1 0; }
+.dash-col-right > .dash-lfo-row { flex: 1 1 0; }
+
+.dash-flt-card { justify-content: space-between; }
+/* Plot on the left shrinks horizontally; the two extra filter knobs stack vertically in
+   one narrow right-hand column, spread across the plot's height. The row keeps the same
+   aspect ratio the full-width plot had, so the plot height stays exactly as before. */
+.dash-flt-main {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 5px;
+  width: 100%;
+  aspect-ratio: 360 / 140;
+  min-width: 0;
+  min-height: 0;
+}
+.dash-flt-card .dash-flt-main .dash-plot {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.dash-flt-card .dash-flt-main .dash-plot .screen {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+/* The response graph is redrawn in real pixels (useSvgSize) at whatever box it gets, so it
+   fills the narrower plot while keeping the original height. */
+.dash-flt-card .dash-flt-main .dash-plot .screen__graph {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100% !important;
+  min-height: 36px;
+  aspect-ratio: auto;
+}
+.dash-flt-side {
+  flex: 0 0 82px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  align-items: stretch;
+  gap: 2px;
+}
+.dash-flt-side .param-shell {
+  width: 100%;
+  min-width: 0;
+  align-items: center !important;
+}
+/* Standard 34 px dial (same as every other dial on the Overview), but label + value sit in a
+   compact text column beside it so two stacked knobs fit the plot's unchanged height with
+   generous vertical spacing between them. */
+.dash-flt-card .dash-flt-side .control {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  justify-items: center;
+  column-gap: 3px;
+  row-gap: 0;
+}
+.dash-flt-card .dash-flt-side .control__head {
+  grid-column: 1;
+  grid-row: 1;
+  max-width: 100%;
+  overflow: visible;
+}
+.dash-flt-card .dash-flt-side .control__widget {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  width: auto;
+}
+.dash-flt-card .dash-flt-side .control__value {
+  grid-column: 1;
+  grid-row: 2;
+  max-width: 100%;
+  overflow: visible;
+  text-overflow: clip;
+  font-size: 9.5px !important;
+  line-height: 1.05 !important;
+}
+.dash-flt-card .dash-flt-side .control__label {
+  font-size: 8px !important;
+  line-height: 1.05 !important;
+  letter-spacing: 0 !important;
+  overflow: visible;
+  text-overflow: clip;
+}
+.dash-flt-card .dash-flt-side .dial__mod-ring {
+  width: 10px;
+  height: 10px;
+  border-width: 1.8px;
+}
+.dash-flt-card .dash-flt-side .dial__mod-ring--matrix { left: -7px; top: -5px; }
+.dash-flt-card .dash-flt-side .dial__mod-ring--macro { right: -7px; top: -5px; }
+
+/* ============ ⌘-drag modulation source onto a target ============ */
+.macro-drag-wrap { display: flex; justify-content: center; width: 100%; min-width: 0; }
+.dash-card__title-btn--source { cursor: pointer; }
+
+/* Mod button (top-right): press-and-hold on touch, click-to-toggle on mouse. While armed,
+   every modulation source lights up and can be dragged or tapped without holding ⌘. */
+.mod-arm-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 22px; padding: 0 9px; margin-left: 2px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+  color: #ffd28a; background: #22190f; border: 1px solid #6a4a25; border-radius: 3px;
+  cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.mod-arm-btn:hover { border-color: #f18c2e; color: #fff; }
+.mod-arm-btn:focus-visible { outline: 2px solid #f18c2e; outline-offset: 1px; }
+.mod-arm-btn.is-armed {
+  color: #1a1108; background: #f18c2e; border-color: #ffd7a6;
+  box-shadow: 0 0 10px rgba(241, 140, 46, 0.65);
+}
+/* Ordinary hover relationship highlight (source <-> destination), independent of drag/armed modes. */
+.param-shell.mod-related-dest {
+  outline: 1.5px solid #36d4ea;
+  outline-offset: 2px;
+  border-radius: 4px;
+  background: rgba(54, 212, 234, 0.10);
+  box-shadow: 0 0 10px rgba(54, 212, 234, 0.35);
+}
+.param-shell.mod-related-dest .control__label { color: #b9f4ff !important; }
+.dash-card__title-btn--source.mod-related-source {
+  color: #ffd7a6; background: rgba(241, 140, 46, 0.2);
+  outline: 1px solid #f18c2e; outline-offset: 1px; border-radius: 3px;
+  box-shadow: 0 0 8px rgba(241, 140, 46, 0.35);
+}
+.macro-drag-wrap.mod-related-source {
+  outline: 1.5px solid #f18c2e; outline-offset: 2px; border-radius: 4px;
+  background: rgba(241, 140, 46, 0.10);
+  box-shadow: 0 0 10px rgba(241, 140, 46, 0.35);
+}
+.macro-drag-wrap.mod-related-source .control__label { color: #ffd7a6 !important; }
+.mod-src-chip.mod-related-source {
+  border-color: #f18c2e; background: rgba(241, 140, 46, 0.22); color: #ffd7a6;
+  box-shadow: 0 0 8px rgba(241, 140, 46, 0.4);
+}
+
+.mod-source-ok {
+  outline: 1.5px dashed #f18c2e;
+  outline-offset: 2px;
+  border-radius: 4px;
+  background: rgba(241, 140, 46, 0.12);
+  box-shadow: 0 0 10px rgba(241, 140, 46, 0.35);
+  cursor: grab !important;
+}
+.dash-card__title-btn--source.mod-source-ok {
+  color: #ffd7a6; background: rgba(241, 140, 46, 0.2);
+  outline: 1px solid #f18c2e; outline-offset: 1px;
+}
+.dash .macro-drag-wrap.mod-source-ok .control__label { color: #ffd7a6 !important; }
+.mod-arm-hint {
+  position: fixed; z-index: 9997; top: 86px; left: 50%; transform: translateX(-50%);
+  padding: 4px 12px; font-size: 11px; font-weight: 600; color: #ffe2bd;
+  background: rgba(24, 24, 28, 0.96); border: 1px solid #6a4a25; border-radius: 4px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5); pointer-events: none; white-space: nowrap;
+}
+.mod-arm-hint strong { color: #f18c2e; text-transform: uppercase; letter-spacing: 0.05em; margin-right: 4px; }
+
+html.mod-dragging,
+html.mod-dragging * { user-select: none !important; cursor: grabbing !important; }
+
+/* Every modulatable control lights up once a source drag starts … */
+.param-shell.mod-drop-ok {
+  outline: 1px dashed rgba(241, 140, 46, 0.8);
+  outline-offset: 2px;
+  border-radius: 4px;
+  background: rgba(241, 140, 46, 0.07);
+}
+.param-shell.mod-drop-ok .control__label { color: #ffd7a6 !important; }
+/* … the one under the pointer glows stronger … */
+.param-shell.mod-drop-hover {
+  outline: 2px solid #ffb04d !important;
+  background: rgba(241, 140, 46, 0.24) !important;
+  box-shadow: 0 0 12px rgba(241, 140, 46, 0.7);
+}
+/* … and controls that cannot be modulated show a muted red outline when hovered. */
+.param-shell.mod-drop-bad {
+  outline: 1px dashed rgba(255, 100, 100, 0.6);
+  outline-offset: 2px;
+  border-radius: 4px;
+  background: rgba(255, 90, 90, 0.09);
+}
+
+.mod-drag-layer { position: fixed; inset: 0; z-index: 9998; pointer-events: none; }
+.mod-drag-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; display: block; }
+.mod-drag-line {
+  fill: none; stroke: #f18c2e; stroke-width: 2.2; stroke-linecap: round;
+  stroke-dasharray: 7 6; animation: mod-drag-march 0.45s linear infinite;
+  filter: drop-shadow(0 0 4px rgba(241, 140, 46, 0.6));
+}
+.mod-drag-line.is-ok { stroke: #ffd28a; filter: drop-shadow(0 0 5px rgba(255, 190, 100, 0.8)); }
+.mod-drag-line.is-bad { stroke: #ff6b6b; animation: none; stroke-dasharray: 4 6; filter: none; }
+.mod-drag-start { fill: #f18c2e; }
+.mod-drag-cursor { fill: #f18c2e; stroke: #141417; stroke-width: 1.5; }
+.mod-drag-cursor.is-ok { fill: #ffd28a; }
+.mod-drag-cursor.is-bad { fill: #ff6b6b; }
+.mod-drag-label {
+  position: absolute; max-width: 360px; padding: 3px 8px; font-size: 11px; font-weight: 600;
+  color: #ffe2bd; background: rgba(24, 24, 28, 0.96); border: 1px solid #5a4630; border-radius: 4px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+.mod-drag-label.is-ok { border-color: #f18c2e; color: #ffd28f; }
+.mod-drag-label.is-bad { border-color: #8a3a3a; color: #ff9a9a; }
+@keyframes mod-drag-march { to { stroke-dashoffset: -13; } }
+
+/* ============ Bottom bar: ARP | MACROS | VOICES | EXPRESSIVE SOURCES | OSCILLOSCOPE ============
+   At the 1440 design width (dash 1398px) the columns come out as roughly
+   ARP 292 · MACROS 227 · VOICES 258 · EXPRESSIVE 313 · SCOPE 289. MACROS and VOICES give up the
+   space by tightening their padding/cell gaps and letting labels use the full cell width; knobs
+   stay 34px. */
+.dash-bottom {
+  grid-template-columns:
+    minmax(0, 0.85fr)
+    minmax(0, 0.66fr)
+    minmax(0, 0.75fr)
+    minmax(0, 0.91fr)
+    minmax(0, 0.84fr);
+  gap: 5px;
+}
+.dash-bottom .fx-knob-grid { gap: 4px 1px; }
+.dash-bottom .dash-grid4x2 { gap: 3px 2px; }
+.dash-bottom .dash-arp-card .param-shell .choice__btn { font-size: 9.5px !important; padding: 0 5px !important; }
+
+/* Compressed MACROS 1–8 and VOICES cells so the expressive-sources card fits on the same row. */
+.dash-bottom .dash-macro-card,
+.dash-bottom .dash-voice-card { padding-left: 4px; padding-right: 4px; }
+.dash-bottom .dash-macro-card .dash-grid4x2 { gap: 3px 1px; }
+.dash-bottom .dash-macro-card .param-shell .control__head,
+.dash-bottom .dash-voice-card .param-shell .control__head { max-width: 100%; }
+.dash-bottom .dash-macro-card .param-shell .control__value,
+.dash-bottom .dash-voice-card .param-shell .control__value { max-width: 100%; }
+/* VOICES columns: the two dropdown cells (Poly, StMd) get more room than the knob cells. */
+.dash-bottom .dash-voice-card .dash-grid4x2 {
+  gap: 3px 2px;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.82fr) minmax(0, 0.82fr) minmax(0, 1.16fr);
+}
+.dash-bottom .dash-voice-card .param-shell .choice { max-width: 100% !important; }
+.dash-bottom .dash-voice-card .param-shell .choice__btn {
+  height: 21px !important;
+  font-size: 9.5px !important;
+  padding: 0 4px !important;
+  gap: 2px !important;
+}
+
+/* ============ Expressive modulation sources card (bottom bar) ============ */
+.dash-expr-card { min-width: 0; }
+.expr-mod-hint {
+  font-size: 8.5px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase;
+  color: #6e717a; white-space: nowrap;
+}
+.mod-src-chips {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(5, minmax(0, 1fr));
+  gap: 2px 3px;
+}
+.mod-src-chip {
+  display: flex; align-items: center; gap: 2px;
+  min-width: 0; height: 100%; min-height: 0; margin: 0; padding: 0 3px;
+  font-family: inherit; font-size: 9.5px; font-weight: 600; letter-spacing: 0; line-height: 1;
+  color: #d7dae2; background: #1f1f24; border: 1px solid #34343c; border-radius: 3px;
+  text-align: left; white-space: nowrap; overflow: hidden;
+  cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.mod-src-chip:hover { border-color: #f18c2e; background: #26211b; color: #fff; }
+.mod-src-chip:focus-visible { outline: 2px solid #f18c2e; outline-offset: 1px; }
+.mod-src-chip__label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mod-src-chip__dot {
+  flex: 0 0 auto; width: 4px; height: 4px; border-radius: 50%;
+  background: #f18c2e;
+  opacity: calc(0.2 + 0.8 * var(--lv, 0));
+  transform: scale(calc(0.7 + 0.6 * var(--lv, 0)));
+  box-shadow: 0 0 calc(5px * var(--lv, 0)) rgba(241, 140, 46, 0.9);
+}
+.mod-src-chip[data-sign='neg'] .mod-src-chip__dot {
+  background: #5aa7ff;
+  box-shadow: 0 0 calc(5px * var(--lv, 0)) rgba(90, 167, 255, 0.9);
+}
+/* Armed "Mod" button: the chips light up as sources like the ENV/LFO titles and Macro knobs. */
+.mod-src-chip.mod-source-ok {
+  outline: 1.5px dashed #f18c2e; outline-offset: 0;
+  border-color: #f18c2e; background: rgba(241, 140, 46, 0.22); color: #ffd7a6;
+  box-shadow: 0 0 8px rgba(241, 140, 46, 0.4);
+}
+html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
+
+.dash-scope-card { min-width: 0; }
+.scope-status {
+  font-size: 9px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase;
+  padding: 1px 6px; border-radius: 3px; border: 1px solid #3a3a42; color: #8a8e98; white-space: nowrap;
+}
+.scope-status.is-on { color: #6fe3a0; border-color: rgba(111, 227, 160, 0.55); background: rgba(111, 227, 160, 0.1); }
+.scope-screen {
+  position: relative; flex: 1 1 auto; min-height: 0;
+  background: #101013; border: 1px solid #2a2a30; border-radius: 4px; overflow: hidden;
+}
+.scope-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.scope-hint {
+  position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 3px; text-align: center; padding: 6px 12px; color: #8a8e98; font-size: 9.5px; line-height: 1.35;
+  background: rgba(16, 16, 19, 0.82);
+}
+.scope-hint strong { color: #c8ccd4; font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; }
+.scope-hint em { font-style: normal; color: #f1a65a; }
+
+/* Both modulation dots share the same top/height on the knob (left = matrix, right = macro). */
+
+/* ============ Mod Matrix: pinned placeholders, header actions, context menu ============ */
+.wt-empty--hint { padding: 10px 14px; font-size: 11.5px; text-align: left; }
+.wt-col--placeholder,
+.wt-row-head--placeholder {
+  color: #8a8e98;
+  background: #19191d;
+  border-bottom-style: dashed;
+  font-style: italic;
+  opacity: 0.85;
+}
+.wt-row-head--placeholder { border: 1px dashed #3a3a44; border-radius: 3px; }
+.wt-col--add {
+  min-width: 32px;
+  width: 32px;
+  padding: 0;
+  background: transparent;
+  border-bottom: 2px dashed #35353d;
+}
+.wt-row-head--add {
+  padding: 0;
+  text-align: center;
+  background: transparent;
+  border: 1px dashed #35353d;
+  border-radius: 3px;
+  cursor: default;
+}
+.wt-add-btn {
+  width: 100%;
+  height: 100%;
+  min-height: 24px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #8a8e98;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+.wt-add-btn:hover { background: rgba(241, 140, 46, 0.16); color: #ffb166; }
+.wt-row-head--add .wt-add-btn { height: 36px; }
+.wt-td--add { padding: 0; border: 0; background: transparent; }
+
+.wt-ctx {
+  position: fixed;
+  z-index: 60;
+  min-width: 230px;
+  max-width: 290px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px;
+  background: #1a1a1f;
+  border: 1px solid #44444f;
+  border-radius: 6px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+}
+.wt-ctx__title {
+  margin: 2px 8px 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #8a8e98;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt-ctx button {
+  text-align: left;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #e4e6ec;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.wt-ctx button:hover,
+.wt-ctx button:focus-visible { background: rgba(241, 140, 46, 0.22); color: #fff; outline: none; }
+.wt-ctx button.wt-ctx__danger { color: #ff8a8a; }
+.wt-ctx button.wt-ctx__danger:hover,
+.wt-ctx button.wt-ctx__danger:focus-visible { background: rgba(255, 80, 80, 0.28); color: #fff; }
+
+/* Hidden anchor for reusing CategoryPicker as a "pick at point" popover. */
+.wt-anchor-picker { position: fixed; width: 1px; height: 1px; z-index: 9998; }
+.wt-anchor-picker .cat-trigger {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.param-menu button.param-menu__danger { color: #ff8a8a; font-weight: 700; }
+.param-menu button.param-menu__danger:hover:not(:disabled),
+.param-menu button.param-menu__danger:focus-visible { background: rgba(255, 80, 80, 0.28); color: #fff; }
+
+/* Hover card on a modulated control: replaces the inline R#/M# badges.
+   Interactive: the pointer can move from the control onto the card (see ::before bridge)
+   and click a row to jump to that Matrix route / Macro assignment. Heights are exact
+   (24 + 24 per row) so ParamShell can place the card without overlapping the control. */
+.mod-tip {
+  position: fixed;
+  z-index: 10000;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  box-sizing: border-box;
+  background: #1a1a1f;
+  border: 1px solid #44444f;
+  border-radius: 5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+}
+/* Invisible bridge across the 8px gap to the control, so the pointer never leaves the card. */
+.mod-tip::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 10px;
+}
+.mod-tip--above::before { bottom: -10px; }
+.mod-tip--below::before { top: -10px; }
+.mod-tip__title {
+  height: 12px;
+  margin: 0 4px;
+  line-height: 12px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8a8e98;
+}
+.mod-tip__rowwrap {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+}
+.mod-tip__rowwrap .mod-tip__row {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.mod-tip__rowwrap:hover .mod-tip__row { background: rgba(241, 140, 46, 0.18); }
+.mod-tip__close {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #8a8e98;
+  font: 600 14px/20px var(--text);
+  text-align: center;
+  cursor: pointer;
+}
+.mod-tip__close:hover {
+  background: rgba(255, 90, 90, 0.24);
+  color: #ffb3b3;
+}
+.mod-tip__close:focus-visible {
+  outline: 1px solid #ff7a7a;
+  outline-offset: -1px;
+}
+.mod-tip__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 22px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.mod-tip__row:hover { background: rgba(241, 140, 46, 0.18); }
+.mod-tip__row:focus-visible { outline: 1px solid #f18c2e; outline-offset: -1px; background: rgba(241, 140, 46, 0.18); }
+.mod-tip__row .param-menu__pill { flex-shrink: 0; font-size: 9px; }
+.mod-tip__amount {
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: #ffb166;
+  white-space: nowrap;
+}
+.mod-tip__empty {
+  margin: 0 4px;
+  padding: 2px 0;
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: #8a8e98;
+}
+.mod-tip__desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: #d4d7df;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

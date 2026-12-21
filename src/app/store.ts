@@ -1,10 +1,22 @@
 import { create } from 'zustand'
-import { noteOff, noteOn } from '../midi/channel'
+import { noteOff, noteOn, sleep } from '../midi/channel'
 import { findHydrasynth, requestWebMidi, webMidiTransport } from '../midi/transport'
+import { isMaxJweb, maxBridgeTransport, onMaxBridgeStatus, onPatchMetaCache, requestMaxBridgeStatus, sendPatchMetaCache } from '../midi/maxBridge'
+import { portDisplayName } from '../midi/portName'
 import { initPatchBytes } from '../params/initPatch'
 import { Patch } from '../params/patch'
 import { decodeMessage } from '../sysex/codec'
-import { parseChunk } from '../sysex/protocol'
+import { BANK_COUNT, BANK_LETTERS, PATCHES_PER_BANK, parseChunk, patchMeta } from '../sysex/protocol'
+import { factoryCategoryFor } from '../sysex/factoryPatches'
+import {
+  emptyCategoryRow,
+  emptyNameRow,
+  encodePatchMetaCache,
+  loadPatchMetaCache,
+  parsePatchMetaCache,
+  savePatchMetaCache,
+  validCategory,
+} from '../sysex/patchMetaCache'
 import { HydrasynthSession } from '../sysex/session'
 import { CENTER_DEPTH, destinationOf, freeMacroSlot, freeRoute, newSlotDepth, type Modulation } from '../ui/modDestinations'
 import demoDump from '../../test/fixtures/sawexpressive.syx.hex?raw'
@@ -51,6 +63,10 @@ interface EditorState {
   sync: SyncState | null
   /** Patch names per bank (0-7), loaded on demand. */
   bankNames: Record<number, string[]>
+  /** Patch category per slot (0-18; -1 unknown), cached locally and filled by a background scan. */
+  patchCategories: Record<number, number[]>
+  /** Progress/error of the background category scan (null before any scan). */
+  categoryScan: { running: boolean; done: number; total: number; error: string | null } | null
   /** The slot last opened (or asked for): where Write starts for a patch that isn't stored. */
   lastSlot: Slot
   /** The slot a write in progress stores to (it takes seconds: the app shows a wait message). */
@@ -85,16 +101,36 @@ interface EditorState {
   menu: { x: number; y: number; key: string } | null
   openMenu(key: string, x: number, y: number): void
   closeMenu(): void
+  /**
+   * Connected in Max with no patch open: the welcome dialog is up, asking what to do before
+   * anything is loaded from or sent to the synth. Nothing reaches the synth until it's answered.
+   */
+  welcome: boolean
+  /** Closes the welcome dialog, leaving the synth's current sound as it is. */
+  dismissWelcome(): void
+  /**
+   * Sends the patch open here to the synth (the whole patch, played from the scratch slot H128).
+   * With no patch open yet, sends the Init patch and opens it here.
+   */
+  sendPatch(): Promise<void>
   connect(): Promise<void>
   /** Offline: a bundled patch to look at and edit locally, nothing sent anywhere. */
   startDemo(): void
   setChannel(channel: number): void
   loadBankNames(bank: number): Promise<void>
+  /** Merges the persistent disk metadata cache received from the Node bridge. */
+  applyPersistedPatchMeta(data: unknown): void
+  /** Reads patch bytes (byte 8 = category) for slots not cached yet; `refresh` rescans all. */
+  loadPatchCategories(refresh?: boolean): Promise<void>
   open(slot: Slot): Promise<void>
   /** Starts from the synth's Init patch, played from H128. */
   initPatch(): Promise<void>
   /** Replaces the open patch with `patch`, played from H128 (live: no undo; demo: one undo step). */
   loadPatch(patch: Patch, label: string): Promise<void>
+  /** Clears a mod-matrix route (source off, target off, depth centred) as one undo step. */
+  clearRoute(slot: number): void
+  /** Clears one matrix route or macro assignment as one undo step. */
+  clearModulation(m: Modulation): void
   set(key: string, value: number): void
   setName(name: string): void
   setMacroName(macro: number, name: string): void
@@ -117,6 +153,44 @@ let backupAbort: AbortController | null = null
 let restoreAbort: AbortController | null = null
 /** The patch's revision when the synth's port disappeared; null while connected (or never). */
 let offlineRevision: number | null = null
+/** Bank-name reads under way, by bank. */
+const bankNamesLoading = new Map<number, Promise<void>>()
+
+/** Slot names/categories restored from localStorage; names are a fallback when offline. */
+const cachedMeta = loadPatchMetaCache()
+const cachedPatchNames: Record<number, string[]> = { ...cachedMeta.names }
+let categoryScanPromise: Promise<void> | null = null
+/** Bumped by a refresh so a scan already running stops touching state. */
+let categoryScanEpoch = 0
+/** Banks whose slot names were dumped fresh from the synth since this connection started. */
+const freshNameBanks = new Set<number>()
+
+/** Saves the local metadata cache and mirrors it to the Node bridge's persistent disk cache. */
+function persistMetaCache(names: Record<number, string[]>, categories: Record<number, number[]>) {
+  savePatchMetaCache(names, categories)
+  if (isMaxJweb()) sendPatchMetaCache(encodePatchMetaCache(names, categories))
+}
+
+function cloneCategoryRows(src: Record<number, number[]>): Record<number, number[]> {
+  const out: Record<number, number[]> = {}
+  for (const key of Object.keys(src)) {
+    const bank = Number(key)
+    out[bank] = [...src[bank]]
+  }
+  return out
+}
+
+function countKnownCategories(rows: Record<number, number[]>): number {
+  let n = 0
+  for (let bank = 0; bank < BANK_COUNT; bank++) {
+    const row = rows[bank]
+    if (!row) continue
+    for (let patch = 0; patch < PATCHES_PER_BANK; patch++) {
+      if (row[patch] >= 0) n++
+    }
+  }
+  return n
+}
 
 /** Hands `bytes` to the browser as a file download. */
 export function download(bytes: Uint8Array, name: string) {
@@ -144,6 +218,8 @@ export const useEditor = create<EditorState>((set, get) => ({
   channel: storedChannel(),
   sync: null,
   bankNames: {},
+  patchCategories: cloneCategoryRows(cachedMeta.categories),
+  categoryScan: null,
   lastSlot: { bank: 0, patch: 0 },
   writing: null,
   module: 'osc1',
@@ -151,6 +227,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   menu: null,
   backup: null,
   restore: null,
+  welcome: false,
 
   async openRestore(file) {
     const fileName = file.name
@@ -174,9 +251,17 @@ export const useEditor = create<EditorState>((set, get) => ({
       (err: Error): RestoreResult => ({ outcome: 'not-written', previous: [], mismatches: [], reason: err.message }),
     )
     restoreAbort = null
-    // The patch list shows the new names once they're read again.
+    // The patch list shows the new names/categories once they're read again.
     const banks = new Set(items.map((i) => i.bank))
-    set((s) => ({ bankNames: Object.fromEntries(Object.entries(s.bankNames).filter(([b]) => !banks.has(Number(b)))) }))
+    for (const bank of banks) {
+      delete cachedPatchNames[bank]
+      freshNameBanks.delete(bank)
+    }
+    set((s) => ({
+      bankNames: Object.fromEntries(Object.entries(s.bankNames).filter(([b]) => !banks.has(Number(b)))),
+      patchCategories: Object.fromEntries(Object.entries(s.patchCategories).filter(([b]) => !banks.has(Number(b)))),
+    }))
+    persistMetaCache(cachedPatchNames, get().patchCategories)
     update({ phase: 'done', result })
   },
 
@@ -274,6 +359,15 @@ export const useEditor = create<EditorState>((set, get) => ({
     set({ menu: null })
   },
 
+  dismissWelcome() {
+    set({ welcome: false })
+  },
+
+  async sendPatch() {
+    if (!patchSync) return // offline: nothing to send to
+    if (get().sync?.patch) await patchSync.audition().catch(() => undefined) // the error is in sync.error
+    else await get().initPatch() // no patch open: send the Init patch and open it here
+  },
 
   startDemo() {
     const bytes = demoDump
@@ -288,7 +382,6 @@ export const useEditor = create<EditorState>((set, get) => ({
         origin: { bank: 0, patch: 0 },
         dirty: false,
         playing: { kind: 'unknown' },
-        synthSwitched: null,
         pendingFullSend: false,
         busy: null,
         error: null,
@@ -301,6 +394,49 @@ export const useEditor = create<EditorState>((set, get) => ({
 
   async connect() {
     set({ connection: { status: 'connecting' } })
+    // Max for Live jweb mode: bypass Web MIDI via native CoreMIDI SysEx bridge
+    if (isMaxJweb()) {
+      const portName = await requestMaxBridgeStatus(3000)
+      if (!portName) {
+        set({ connection: { status: 'failed', message: 'No Hydrasynth found via CoreMIDI bridge. Check the USB cable and that the synth is on.' } })
+        return
+      }
+      const previous = patchSync?.get() ?? get().sync
+      const editedOffline = offlineRevision !== null && previous !== null && previous.revision !== offlineRevision
+      offlineRevision = null
+      patchSync?.dispose()
+      session?.dispose()
+      freshNameBanks.clear()
+      session = new HydrasynthSession(maxBridgeTransport(), { timeoutMs: 3000 })
+      onMaxBridgeStatus((status) => {
+        if (status !== 'ready' && get().connection.status === 'connected') {
+          backupAbort?.abort()
+          restoreAbort?.abort()
+          patchSync?.dispose()
+          session?.dispose()
+          patchSync = null
+          session = null
+          freshNameBanks.clear()
+          demoHistory.reset()
+          const sync = get().sync
+          offlineRevision = sync?.revision ?? null
+          set({
+            connection: { status: 'failed', message: 'Hydrasynth USB MIDI disconnected.' },
+            welcome: false,
+            sync: sync && { ...sync, busy: null, pendingFullSend: false, undoLabel: null, redoLabel: null },
+          })
+        }
+      })
+      patchSync = new PatchSync({ session, channel: get().channel })
+      patchSync.subscribe((s) => set({ sync: s }))
+      if (previous) patchSync.adopt(previous)
+      if (editedOffline) void patchSync.audition().catch(() => undefined)
+      const connected = patchSync.get()
+      // Connected with nothing open: ask first. Loading a slot (or sending a patch) replaces the
+      // synth's edit buffer, so it keeps whatever the user was working on until they choose.
+      set({ connection: { status: 'connected', port: portName }, sync: connected, welcome: !connected.patch })
+      return
+    }
     try {
       const access = await requestWebMidi()
       const ports = findHydrasynth(access)
@@ -314,6 +450,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       offlineRevision = null
       patchSync?.dispose()
       session?.dispose()
+      freshNameBanks.clear()
       session = new HydrasynthSession(webMidiTransport(ports), { timeoutMs: 3000 })
       // The synth's USB port can vanish (a long run of dumps did that once): say so, stop what
       // runs, and keep editing offline until the next connect.
@@ -328,12 +465,14 @@ export const useEditor = create<EditorState>((set, get) => ({
         session?.dispose()
         patchSync = null
         session = null
+        freshNameBanks.clear()
         // Offline edits keep their own undo history, as in the demo; nothing is in flight any more.
         demoHistory.reset()
         const sync = get().sync
         offlineRevision = sync?.revision ?? null
         set({
           connection: { status: 'failed', message: 'The synth\u2019s USB MIDI port disappeared. Check the cable, then connect again.' },
+          welcome: false,
           sync: sync && { ...sync, busy: null, pendingFullSend: false, undoLabel: null, redoLabel: null },
         })
       }
@@ -342,7 +481,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       if (previous) patchSync.adopt(previous)
       // Edits made while the port was gone never reached the synth: send it the whole patch.
       if (editedOffline) void patchSync.audition().catch(() => undefined) // the error is in sync.error
-      set({ connection: { status: 'connected', port: ports.output.name ?? 'Hydrasynth' }, sync: patchSync.get() })
+      set({ connection: { status: 'connected', port: portDisplayName(ports.output.name) }, sync: patchSync.get() })
     } catch (err) {
       set({ connection: { status: 'failed', message: `The browser didn\u2019t allow MIDI access (${(err as Error).message}). Allow it for this page, then connect again.` } })
     }
@@ -358,24 +497,330 @@ export const useEditor = create<EditorState>((set, get) => ({
     set({ channel })
   },
 
-  async loadBankNames(bank) {
-    if (!session) return
-    const { names } = await session.downloadBankNames(bank)
-    set((s) => ({ bankNames: { ...s.bankNames, [bank]: names } }))
+  applyPersistedPatchMeta(data) {
+    const incoming = parsePatchMetaCache(data)
+    const st = get()
+    const rowsNext: Record<number, number[]> = { ...st.patchCategories }
+    const namesNext: Record<number, string[]> = { ...cachedPatchNames }
+    const clonedNames = new Set<number>()
+    let changed = false
+    for (let bank = 0; bank < BANK_COUNT; bank++) {
+      const inNames = incoming.names[bank]
+      const inCats = incoming.categories[bank]
+      if (!inNames && !inCats) continue
+      const curRow = rowsNext[bank] ?? emptyCategoryRow()
+      let nextRow: number[] | null = null
+      for (let patch = 0; patch < PATCHES_PER_BANK; patch++) {
+        if (!inCats) break
+        const cat = inCats[patch]
+        if (cat < 0) continue
+        if ((nextRow ?? curRow)[patch] >= 0) continue // local state already knows this slot
+        if (!nextRow) nextRow = [...curRow]
+        nextRow[patch] = cat
+        if (inNames) {
+          if (!namesNext[bank]) namesNext[bank] = emptyNameRow()
+          if (!clonedNames.has(bank)) {
+            namesNext[bank] = [...namesNext[bank]]
+            clonedNames.add(bank)
+          }
+          namesNext[bank][patch] = inNames[patch] ?? ''
+        }
+        changed = true
+      }
+      if (nextRow) rowsNext[bank] = nextRow
+    }
+    if (!changed) return
+    for (const [key, row] of Object.entries(namesNext)) cachedPatchNames[Number(key)] = row
+    // Only the category cache is restored here; bankNames always comes from a fresh synth name dump
+    // (the persisted cache can be sparse until every slot has been read).
+    set({ patchCategories: rowsNext })
+    savePatchMetaCache(cachedPatchNames, rowsNext)
+  },
+
+  loadBankNames(bank) {
+    const s = session
+    if (!s) return Promise.resolve()
+    // Pickers asking for the same bank at once (the top bar's and the welcome dialog's) share one dump.
+    const pending = bankNamesLoading.get(bank)
+    if (pending) return pending
+    const run = s
+      .downloadBankNames(bank)
+      .then(({ names }) => {
+        freshNameBanks.add(bank)
+        set((state) => ({ bankNames: { ...state.bankNames, [bank]: names } }))
+        // Keep cached names in sync for slots whose category is still unknown; slots with a
+        // known category keep their paired cached name until the category scan validates them.
+        const rows = get().patchCategories[bank]
+        if (!cachedPatchNames[bank]) cachedPatchNames[bank] = emptyNameRow()
+        const cachedRow = [...cachedPatchNames[bank]]
+        let changed = false
+        for (let patch = 0; patch < PATCHES_PER_BANK; patch++) {
+          if (rows && rows[patch] >= 0) continue
+          const name = names[patch] ?? ''
+          if (cachedRow[patch] !== name) {
+            cachedRow[patch] = name
+            changed = true
+          }
+        }
+        if (changed) {
+          cachedPatchNames[bank] = cachedRow
+          persistMetaCache(cachedPatchNames, get().patchCategories)
+        }
+      })
+      .finally(() => {
+        bankNamesLoading.delete(bank)
+      })
+    bankNamesLoading.set(bank, run)
+    return run
+  },
+
+  loadPatchCategories(refresh = false) {
+    const activeSession = session
+    const totalSlots = BANK_COUNT * PATCHES_PER_BANK
+    if (!activeSession) return Promise.resolve()
+    // First use the built-in factory patch list for any slot whose current name matches an
+    // official factory patch (no patch reads needed). Re-run on every call so names that just
+    // finished loading can fill categories before a menu snapshot is taken.
+    if (!refresh) {
+      const st0 = get()
+      const rowsNext: Record<number, number[]> = { ...st0.patchCategories }
+      let changed = false
+      for (let bank = 0; bank < BANK_COUNT; bank++) {
+        const names = st0.bankNames[bank]
+        if (!names) continue
+        const row = rowsNext[bank] ?? emptyCategoryRow()
+        let nextRow: number[] | null = null
+        for (let patch = 0; patch < PATCHES_PER_BANK; patch++) {
+          if ((nextRow ?? row)[patch] >= 0) continue
+          const slotName = names[patch] ?? ''
+          const cat = factoryCategoryFor(bank, patch, slotName)
+          if (cat === null) continue
+          if (!nextRow) nextRow = [...row]
+          nextRow[patch] = cat
+          if (!cachedPatchNames[bank]) cachedPatchNames[bank] = emptyNameRow()
+          cachedPatchNames[bank][patch] = slotName
+          changed = true
+        }
+        if (nextRow) rowsNext[bank] = nextRow
+      }
+      if (changed) {
+        const done = countKnownCategories(rowsNext)
+        const scan = st0.categoryScan
+        set({
+          patchCategories: rowsNext,
+          categoryScan: scan?.running
+            ? { ...scan, done }
+            : { running: false, done, total: totalSlots, error: scan?.error ?? null },
+        })
+        persistMetaCache(cachedPatchNames, rowsNext)
+      }
+    }
+    if (refresh) {
+      categoryScanEpoch++
+      categoryScanPromise = null
+      const emptyRows: Record<number, number[]> = {}
+      for (let bank = 0; bank < BANK_COUNT; bank++) emptyRows[bank] = emptyCategoryRow()
+      set({
+        patchCategories: emptyRows,
+        categoryScan: { running: true, done: 0, total: totalSlots, error: null },
+      })
+      persistMetaCache(cachedPatchNames, emptyRows)
+    } else {
+      if (categoryScanPromise) return categoryScanPromise
+      const known = countKnownCategories(get().patchCategories)
+      // Always run the (cheap) per-bank validation: fresh slot names are compared with the cached
+      // names, so unchanged slots need no patch reads but renamed/edited user patches are re-read.
+      set({ categoryScan: { running: true, done: known, total: totalSlots, error: get().categoryScan?.error ?? null } })
+    }
+
+    const epoch = categoryScanEpoch
+    const run = (async () => {
+      let error: string | null = null
+      const current = () => epoch === categoryScanEpoch
+      try {
+        const waitUnbusy = async () => {
+          while (current() && session === activeSession) {
+            const st = get()
+            if (st.connection.status !== 'connected') break
+            const busy = !!st.sync?.busy || !!st.writing ||
+              st.backup?.phase === 'running' || st.restore?.phase === 'running'
+            if (!busy) break
+            await sleep(250)
+          }
+        }
+        for (let bank = 0; bank < BANK_COUNT; bank++) {
+          if (!current() || session !== activeSession) return
+          // Read the bank's current slot names first: slots matching an official factory patch
+          // get their category from the built-in table without downloading any patch bytes.
+          await waitUnbusy()
+          if (!current() || session !== activeSession || get().connection.status !== 'connected') return
+          // A fresh name dump is quick; it is what tells us whether a slot changed since last time.
+          await get().loadBankNames(bank).catch(() => undefined)
+          if (!current() || session !== activeSession || get().connection.status !== 'connected') return
+
+          let readInBank = false
+          let downloadedInBank = false
+          // 1. Validate cached categories against the current slot names, then fill every
+          //    factory-matching slot from the built-in table (no patch bytes read).
+          const namesTrusted = freshNameBanks.has(bank)
+          const namesNow = get().bankNames[bank] ?? cachedPatchNames[bank] ?? emptyNameRow()
+          const rowStart = get().patchCategories[bank] ?? emptyCategoryRow()
+          const rowAfterFactory = [...rowStart]
+          if (!cachedPatchNames[bank]) cachedPatchNames[bank] = emptyNameRow()
+          const cacheNames = cachedPatchNames[bank]
+          let bankChanged = false
+          for (let patch = 0; patch < PATCHES_PER_BANK; patch++) {
+            const slotName = namesNow[patch] ?? ''
+            const cachedName = cacheNames[patch] ?? ''
+            const haveCat = rowAfterFactory[patch] >= 0
+            if (haveCat) {
+              // Reuse the category while the slot name is unchanged; if the name changed,
+              // invalidate it so the new patch is read (unless it's a known factory patch).
+              if (!namesTrusted || cachedName === slotName) continue
+              rowAfterFactory[patch] = -1
+              cacheNames[patch] = ''
+              bankChanged = true
+            }
+            const factoryCat = factoryCategoryFor(bank, patch, slotName)
+            if (factoryCat !== null) {
+              rowAfterFactory[patch] = factoryCat
+              cacheNames[patch] = slotName
+              bankChanged = true
+            }
+          }
+          if (bankChanged) {
+            const rows = { ...get().patchCategories, [bank]: rowAfterFactory }
+            const done = countKnownCategories(rows)
+            set({
+              patchCategories: rows,
+              categoryScan: { running: true, done, total: totalSlots, error: null },
+            })
+            persistMetaCache(cachedPatchNames, rows)
+            readInBank = true
+          }
+
+          // 2. Slots that didn't match a factory patch belong to the user: read their bytes.
+          for (let patch = 0; patch < PATCHES_PER_BANK; patch++) {
+            if (!current() || session !== activeSession) return
+            const rowNow = get().patchCategories[bank]
+            if (rowNow && rowNow[patch] >= 0) continue
+            // Never delay a user's open/write/backup/restore behind the background scan.
+            await waitUnbusy()
+            if (!current() || session !== activeSession || get().connection.status !== 'connected') return
+            let bytes: Uint8Array | null = null
+            let lastErr: unknown = null
+            for (let attempt = 0; attempt < 2 && current() && session === activeSession; attempt++) {
+              try {
+                bytes = await activeSession.downloadPatch(bank, patch)
+                lastErr = null
+                break
+              } catch (err) {
+                lastErr = err
+                if (attempt === 0) await sleep(500)
+              }
+            }
+            if (!current() || session !== activeSession) return
+            if (!bytes) {
+              const why = lastErr instanceof Error ? lastErr.message : String(lastErr)
+              error = `${BANK_LETTERS[bank]}${String(patch + 1).padStart(3, '0')} could not be read (${why})`
+              return
+            }
+            downloadedInBank = true
+            const meta = patchMeta(bytes)
+            const cat = validCategory(meta.category)
+            const row = get().patchCategories[bank] ?? emptyCategoryRow()
+            const nextRow = [...row]
+            nextRow[patch] = cat
+            if (!cachedPatchNames[bank]) cachedPatchNames[bank] = emptyNameRow()
+            cachedPatchNames[bank][patch] = meta.name || namesNow[patch] || ''
+            const rows = { ...get().patchCategories, [bank]: nextRow }
+            const done = countKnownCategories(rows)
+            set({
+              patchCategories: rows,
+              categoryScan: { running: true, done, total: totalSlots, error: null },
+            })
+            readInBank = true
+            if (done % 8 === 0) persistMetaCache(cachedPatchNames, rows)
+            await sleep(25) // long runs of dumps previously made the synth's USB port vanish
+          }
+          if (readInBank && current() && session === activeSession) {
+            // bankNames is the fresh synth dump loaded above; do not overwrite it with the
+            // sparse paired-name cache (that only covers slots with known categories).
+            persistMetaCache(cachedPatchNames, get().patchCategories)
+          }
+          if (downloadedInBank && bank < BANK_COUNT - 1 && current() && session === activeSession) await sleep(1200)
+        }
+      } finally {
+        if (current()) {
+          const rows = get().patchCategories
+          const done = countKnownCategories(rows)
+          set({ categoryScan: { running: false, done, total: totalSlots, error } })
+          persistMetaCache(cachedPatchNames, rows)
+          categoryScanPromise = null
+        }
+      }
+    })()
+    categoryScanPromise = run
+    return run
   },
 
   async open(slot) {
-    set({ lastSlot: slot })
+    // A slot was asked for (here, or by the inline strip): the welcome dialog has its answer.
+    set({ lastSlot: slot, welcome: false })
     await patchSync?.open(slot).catch(() => undefined) // the error is in sync.error
+    const st = get()
+    const patch = st.sync?.patch
+    const origin = st.sync?.origin
+    if (patch && origin && origin.bank === slot.bank && origin.patch === slot.patch) {
+      const cat = validCategory(patch.get('category'))
+      const row = get().patchCategories[slot.bank] ?? emptyCategoryRow()
+      const nextRow = [...row]
+      nextRow[slot.patch] = cat
+      const rows = { ...get().patchCategories, [slot.bank]: nextRow }
+      if (!cachedPatchNames[slot.bank]) cachedPatchNames[slot.bank] = emptyNameRow()
+      cachedPatchNames[slot.bank][slot.patch] = patch.name || ''
+      const names = get().bankNames[slot.bank]
+      if (names) {
+        const nextNames = [...names]
+        nextNames[slot.patch] = patch.name || ''
+        set((s) => ({
+          bankNames: { ...s.bankNames, [slot.bank]: nextNames },
+          patchCategories: rows,
+        }))
+      } else {
+        set({ patchCategories: rows })
+      }
+      persistMetaCache(cachedPatchNames, rows)
+    }
   },
 
   async initPatch() {
+    set({ welcome: false })
     await patchSync?.load(new Patch(initPatchBytes()), { dirty: false }).catch(() => undefined) // the error is in sync.error
   },
 
   async loadPatch(patch, label) {
     if (patchSync) await patchSync.load(patch, { dirty: true }).catch(() => undefined) // the error is in sync.error
     else demoEdit(set, get, (p) => p.bytes.set(patch.bytes), 'patch', label)
+  },
+
+  clearRoute(slot) {
+    get().clearModulation({ kind: 'matrix', route: slot })
+  },
+
+  clearModulation(m) {
+    if (m.kind === 'matrix') {
+      get().grouped(`Clear Mod Matrix #${m.route}`, () => {
+        get().set(`modmatrix${m.route}modsource`, 0)
+        get().set(`modmatrix${m.route}modtarget`, 0)
+        get().set(`modmatrix${m.route}depth`, CENTER_DEPTH)
+      })
+    } else {
+      get().grouped(`Clear Macro ${m.macro} #${m.slot}`, () => {
+        get().set(`macro${m.macro}target${m.slot}`, 0)
+        get().set(`macro${m.macro}depth${m.slot}`, CENTER_DEPTH)
+      })
+    }
   },
 
   set(key, value) {
@@ -440,10 +885,25 @@ export const useEditor = create<EditorState>((set, get) => ({
     set({ writing: null })
     const names = get().bankNames[slot.bank]
     const patch = patchSync?.get().patch
-    if (names && patch) {
-      const next = [...names]
-      next[slot.patch] = patch.name
-      set((s) => ({ bankNames: { ...s.bankNames, [slot.bank]: next } }))
+    if (patch) {
+      const cat = validCategory(patch.get('category'))
+      const row = get().patchCategories[slot.bank] ?? emptyCategoryRow()
+      const nextRow = [...row]
+      nextRow[slot.patch] = cat
+      const rows = { ...get().patchCategories, [slot.bank]: nextRow }
+      if (!cachedPatchNames[slot.bank]) cachedPatchNames[slot.bank] = emptyNameRow()
+      cachedPatchNames[slot.bank][slot.patch] = patch.name || ''
+      if (names) {
+        const next = [...names]
+        next[slot.patch] = patch.name
+        set((s) => ({
+          bankNames: { ...s.bankNames, [slot.bank]: next },
+          patchCategories: rows,
+        }))
+      } else {
+        set({ patchCategories: rows })
+      }
+      persistMetaCache(cachedPatchNames, rows)
     }
   },
 
@@ -456,6 +916,56 @@ export const useEditor = create<EditorState>((set, get) => ({
     session.sendRaw(on ? noteOn(get().channel, n, velocity) : noteOff(get().channel, n))
   },
 }))
+
+export interface StripMetaSnapshot {
+  connected: boolean
+  loading: boolean
+  done: number
+  total: number
+  error: string | null
+  current: { bank: number; patch: number; name: string } | null
+  banks: { bank: number; names: string[]; categories: number[] }[]
+}
+
+/**
+ * The metadata snapshot the inline strip's native patch menu bridge caches: slot names +
+ * categories for every bank we know anything about, plus scan/connection status.
+ */
+export function buildStripMetaSnapshot(): StripMetaSnapshot {
+  const st = useEditor.getState()
+  const banks: StripMetaSnapshot['banks'] = []
+  for (let bank = 0; bank < BANK_COUNT; bank++) {
+    const names = st.bankNames[bank] ?? cachedPatchNames[bank]
+    const cats = st.patchCategories[bank]
+    const namesLoaded = Array.isArray(names) && (st.bankNames[bank] !== undefined || names.some((s) => !!s))
+    const hasCats = Array.isArray(cats) && cats.some((c) => c >= 0)
+    if (!namesLoaded && !hasCats) continue
+    const nameRow = emptyNameRow()
+    if (Array.isArray(names)) {
+      for (let i = 0; i < PATCHES_PER_BANK && i < names.length; i++) nameRow[i] = names[i] ?? ''
+    }
+    const catRow = emptyCategoryRow()
+    if (Array.isArray(cats)) {
+      for (let i = 0; i < PATCHES_PER_BANK && i < cats.length; i++) catRow[i] = validCategory(cats[i])
+    }
+    banks.push({ bank, names: nameRow, categories: catRow })
+  }
+  const totalSlots = BANK_COUNT * PATCHES_PER_BANK
+  const scan = st.categoryScan
+  const connected = st.connection.status === 'connected'
+  const error = scan?.error ?? (st.connection.status === 'failed' ? st.connection.message : null)
+  const origin = st.sync?.origin ?? st.lastSlot
+  const current = origin ? { bank: origin.bank, patch: origin.patch, name: st.sync?.patch?.name ?? '' } : null
+  return {
+    connected,
+    loading: !!scan?.running,
+    done: scan?.done ?? countKnownCategories(st.patchCategories),
+    total: scan?.total ?? totalSlots,
+    error,
+    current,
+    banks,
+  }
+}
 
 /** The demo edits a local patch without a synth, so it keeps its own undo history. */
 const demoHistory = new History()
@@ -489,4 +999,12 @@ export function useGesture() {
   const beginGesture = useEditor((s) => s.beginGesture)
   const endGesture = useEditor((s) => s.endGesture)
   return { beginGesture, endGesture }
+}
+
+// Max jweb: load the persistent patch metadata cache from the Node bridge (survives app updates;
+// localStorage alone is tied to the random localhost port and is lost between launches).
+if (isMaxJweb()) {
+  onPatchMetaCache((data) => {
+    useEditor.getState().applyPersistedPatchMeta(data)
+  })
 }

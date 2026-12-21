@@ -44,8 +44,6 @@ export interface SyncState {
   /** What Undo / Redo would take back or redo, or null. */
   undoLabel: string | null
   redoLabel: string | null
-  /** The synth changed patch from its panel: it no longer plays the one open here. */
-  synthSwitched: Slot | null
 }
 
 export interface PatchSyncOptions {
@@ -76,7 +74,6 @@ export class PatchSync {
     revision: 0,
     undoLabel: null,
     redoLabel: null,
-    synthSwitched: null,
   }
   private listeners = new Set<(s: SyncState) => void>()
   private fullSendTimer: ReturnType<typeof setTimeout> | null = null
@@ -108,7 +105,11 @@ export class PatchSync {
           if (hit) this.received(hit.def.key, hit.value)
         },
         program: (bank, patch) => {
-          if (this.state.patch && !this.state.busy) this.update({ synthSwitched: { bank, patch }, playing: { kind: 'slot', slot: { bank, patch } } })
+          // Patch changed on the synth's own panel: follow it directly (discarding any unwritten
+          // editor changes — the synth's own patch-change protection applies). Ignore program
+          // changes while busy, which are our own slot loads / reloads.
+          if (!this.state.patch || this.state.busy) return
+          void this.open({ bank, patch }, { reload: false }).catch(() => undefined)
         },
       }),
     )
@@ -131,7 +132,7 @@ export class PatchSync {
    * Loads a stored slot on the synth and downloads it for editing. Edits made meanwhile are
    * dropped: they'd change the patch being replaced and reach the synth as edits of the new one.
    */
-  async open(slot: Slot) {
+  async open(slot: Slot, { reload = true }: { reload?: boolean } = {}) {
     await this.task(`Loading ${slotName(slot)}`, async () => {
       this.cancelFullSend()
       this.queue.clear()
@@ -139,14 +140,14 @@ export class PatchSync {
       let bytes: Uint8Array
       try {
         bytes = await this.options.session.downloadPatch(slot.bank, slot.patch)
-        await this.options.session.reloadSlot(this.channel, slot.bank, slot.patch)
+        if (reload) await this.options.session.reloadSlot(this.channel, slot.bank, slot.patch)
       } finally {
         this.opening = false
       }
       this.inactiveValues.clear()
       this.history.reset()
       this.baseline = new Uint8Array(bytes)
-      this.update({ patch: new Patch(bytes), origin: slot, dirty: false, playing: { kind: 'slot', slot }, synthSwitched: null })
+      this.update({ patch: new Patch(bytes), origin: slot, dirty: false, playing: { kind: 'slot', slot } })
     })
   }
 
@@ -160,7 +161,7 @@ export class PatchSync {
     this.inactiveValues.clear()
     this.history.reset()
     this.baseline = dirty ? null : new Uint8Array(patch.bytes)
-    this.update({ patch: patch.clone(), origin: null, dirty, synthSwitched: null })
+    this.update({ patch: patch.clone(), origin: null, dirty })
     await this.audition()
   }
 
@@ -188,7 +189,7 @@ export class PatchSync {
    */
   received(key: string, value: number) {
     const patch = this.state.patch
-    if (!patch || this.state.synthSwitched || this.state.busy) return
+    if (!patch || this.state.busy) return
     const def = param(key)
     if (!patch.isActive(def)) {
       this.inactiveValues.set(key, value)
@@ -293,7 +294,7 @@ export class PatchSync {
       const patch = this.requirePatch()
       await this.options.session.uploadToRam(AUDITION_SLOT.bank, AUDITION_SLOT.patch, patch.bytes)
       await this.options.session.reloadSlot(this.channel, AUDITION_SLOT.bank, AUDITION_SLOT.patch)
-      this.update({ playing: { kind: 'audition' }, pendingFullSend: false, synthSwitched: null })
+      this.update({ playing: { kind: 'audition' }, pendingFullSend: false })
     })
   }
 

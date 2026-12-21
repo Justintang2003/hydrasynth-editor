@@ -89,6 +89,25 @@ so both agree.
   button list and order come from the Desktop's panel, and the grouping is a small hand-written
   table (`src/ui/layout.ts`), not part of the generated data.
 
+## Hydrasynth Deluxe
+
+- **Single patches are shared.** The Deluxe keeps Single-mode patches in the same 8 banks
+  (A-H) of 128 slots as the Desktop/Keyboard (Deluxe manual 2.2.0, pp. 100, 109: bank-select
+  MSB 0, LSB 0-7). Edisyn's reverse-engineered format is the same for both; its notes exclude
+  only the Deluxe's Multi patches. The editor never sends the Multi banks' LSB 18-22.
+- **What the editor doesn't edit:** the Deluxe's 5 Multi banks (M1-M5, 128 each) and the
+  16-voice extras (VoiceMod 9-16, Unison Density up to 16). Bytes the tables don't decode
+  (e.g. 2416-2431, right after VoiceMod 1-8) are kept as they are on every send.
+- **Port name:** the bridge and Web MIDI match any port whose name contains "Hydrasynth"
+  (`src/midi/portName.ts`), and the editor shows the connected port's own name ("Hydrasynth DR",
+  "Hydrasynth Deluxe", ...). With a Deluxe port the dialogs say that only the Single-mode banks
+  A-H are edited, written and backed up.
+- **Not yet checked on a Deluxe:** that it answers with the same SysEx ID (`00 6F`), 2790-byte
+  Single patches and 22 chunks; that bank select (CC 0 = 0, CC 32 = 0-7) + program change
+  brings it out of Multi mode into that Single slot without touching the Multi; that bytes
+  1766-1769 (`ETCD`) and 2390-2399 (-100s) are normalized as on the Desktop; and whether a
+  Density above 8 reads back as stored (it shows as "? (12)" and editing it clamps to 8 today).
+
 ## Open
 
 - **Mutant mode switches:** does the synth keep the other mode's values apart too, as for BPM

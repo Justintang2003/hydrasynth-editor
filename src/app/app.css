@@ -427,6 +427,22 @@ select {
   gap: 10px 12px;
 }
 
+/* Dials are 56px tall. On a knob page, every widget body sits in a box at least that tall and
+   centred, so dropdowns and toggles share the dials' vertical centre instead of their top edge. */
+.page__slots .control__widget {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 56px;
+}
+
+/* Dropdowns and toggles have no readout under them. This invisible line keeps their tile as tall
+   as a dial's, so every row of a knob page is the same height, dials or not. */
+.page__slots .control__value--spacer {
+  display: block;
+  visibility: hidden;
+}
+
 .control {
   display: flex;
   flex-direction: column;
@@ -434,6 +450,12 @@ select {
   gap: 4px;
   min-width: 0;
   text-align: center;
+}
+
+/* Wrapper around a control's body (dial, dropdown button, toggle button), so a layout can size
+   and centre the body regardless of its kind. Everywhere else it is transparent to layout. */
+.control__widget {
+  display: contents;
 }
 
 .control__label {
@@ -453,6 +475,44 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A dial's value text: clicking it (only) opens the precise numeric editor. */
+.control__value--editable {
+  cursor: text;
+  border-radius: 2px;
+  padding: 0 2px;
+  margin: 0 -2px;
+}
+.control__value--editable:hover {
+  color: #ffb166 !important;
+  background: rgba(241, 140, 46, 0.14);
+}
+.control__value--editable:focus-visible {
+  outline: 1px solid #f18c2e;
+  outline-offset: 0;
+}
+.control__value--edit {
+  box-sizing: border-box;
+  min-width: 4ch;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 2px;
+  border: 1px solid #f18c2e;
+  border-radius: 2px;
+  background: #121215;
+  color: #fff;
+  font: inherit;
+  line-height: 1.1;
+  text-align: center;
+  outline: none;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+/* Placeholder readout for controls without a value; only shown to keep row heights on knob pages. */
+.control__value--spacer {
+  display: none;
 }
 
 .dial__knob {
@@ -499,7 +559,6 @@ select {
 }
 
 .toggle__button {
-  margin-top: 16px;
   min-width: 56px;
   padding: 5px 10px;
   border-radius: 3px;
@@ -689,6 +748,77 @@ select {
   margin-top: 16px;
 }
 
+/* --- welcome dialog: first connect with no patch open in Max ------------------------------ */
+.welcome-dialog {
+  width: min(620px, calc(100vw - 32px));
+  max-width: 620px;
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+}
+
+.welcome-dialog > p {
+  margin: 0 0 8px;
+}
+
+.welcome-dialog__choices {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.welcome-dialog__choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 10px 12px;
+  background: var(--recess);
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+}
+
+.welcome-dialog__text {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.welcome-dialog__text h3 {
+  font: 600 16px/1.2 var(--label);
+  letter-spacing: 0.02em;
+  margin: 0 0 3px;
+}
+
+.welcome-dialog__text p {
+  margin: 0;
+  color: var(--print);
+  font-size: 13.5px;
+}
+
+.welcome-dialog__choice > .slot-picker,
+.welcome-dialog__choice > .function-button {
+  flex-shrink: 0;
+}
+
+.welcome-dialog__note {
+  margin: 12px 0 0;
+  color: var(--print);
+  font-size: 13.5px;
+}
+
+/* Hydrasynth Deluxe: Single-mode patches only, Multi mode left to the panel. */
+.welcome-dialog > p.welcome-dialog__note--deluxe {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  background: var(--recess);
+  border-left: 3px solid var(--access);
+  border-radius: 4px;
+  color: var(--print);
+  font-size: 13.5px;
+}
+
 @media (max-width: 900px) {
   .panel__select {
     grid-template-columns: 1fr;
@@ -761,14 +891,40 @@ select {
   justify-content: center;
 }
 
-.param-table .choice select,
-.param-table .toggle__button {
+.param-table .choice select {
   margin-top: 0;
 }
 
 .param-table .dial__knob {
   width: 34px;
   height: 34px;
+}
+
+/* An inert dial on an unassigned matrix route or macro destination: same footprint as a real one,
+   so off rows keep the height and columns of assigned rows. */
+.param-placeholder {
+  opacity: 0.45;
+  pointer-events: none;
+  user-select: none;
+}
+
+.param-placeholder .dial__wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.param-placeholder .dial__knob {
+  display: block;
+  box-sizing: border-box;
+  border: 1px dashed #263039;
+  border-radius: 50%;
+  background: transparent;
+  cursor: default;
+}
+
+.param-placeholder .control__value {
+  color: var(--oled-dim);
 }
 
 .macro-name {
@@ -889,6 +1045,16 @@ select {
   stroke-dasharray: 2 4;
 }
 
+/* LFO picture: Delay / Fade In boundaries and the wave's starting (Phase) dot. */
+.screen__mark {
+  stroke: #33434e;
+  stroke-dasharray: 2 3;
+}
+
+.screen__start {
+  fill: var(--oled-dim);
+}
+
 /* --- editing in the display ---------------------------------------------------------- */
 .screen__graph--edit {
   touch-action: none;
@@ -968,7 +1134,8 @@ select {
 .mod-badge {
   font: 600 10px/1 var(--label);
   letter-spacing: 0.02em;
-  padding: 2px 3px;
+  padding: 2px 5px;
+  white-space: nowrap;
   border-radius: 2px;
   border: 1px solid currentColor;
   background: transparent;
@@ -1222,12 +1389,16 @@ select {
   aspect-ratio: 220 / 104;
 }
 
-.screen__morph-layer {
+.screen__morph-layer,
+.screen__morph > .screen__morph-layer {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
 }
+/* The shared .wave-picture rule below sets height:auto; inside the morph box the layer must
+   fill its container instead of growing to the picture's intrinsic aspect ratio and spilling
+   down over the controls underneath. */
 
 .wavelist__cells {
   display: grid;
@@ -1570,15 +1741,42 @@ select {
   white-space: normal;
 }
 
-.slot-picker__search {
-  width: 100%;
+.slot-picker__filters {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
   margin-bottom: 8px;
+}
+.slot-picker__search {
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 5px 8px;
   border: 1px solid var(--edge);
   border-radius: 3px;
   background: var(--recess);
   color: var(--lit);
   font: inherit;
+}
+.slot-picker__category {
+  flex: 0 0 auto;
+  max-width: 180px;
+  padding: 5px 8px;
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  background: var(--recess);
+  color: var(--lit);
+  font: inherit;
+  cursor: pointer;
+}
+.slot-picker__search:focus,
+.slot-picker__category:focus {
+  outline: none;
+  border-color: var(--print);
+}
+.slot-picker__progress {
+  margin: -4px 2px 6px;
+  font-size: 12px;
+  color: var(--print);
 }
 
 .slot-picker__body {

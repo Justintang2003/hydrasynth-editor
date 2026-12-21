@@ -52,11 +52,28 @@ const FORMANTS: Record<string, [number, number, number]> = {
 }
 const VOWEL_ORDERS = ['AEIOU', 'AIUEO', 'AUIOE', 'AOUIE', 'IOUAE', 'UEAOI', 'IOEAU', 'UIEAO']
 
-/** Linear gain of Filter 1 at `hz`. */
-export function filter1Gain(patch: Patch, hz: number): number {
+/** Effective-value overrides for Filter 1's curve (type / vowel order stay from the patch). */
+export interface Filter1Overrides {
+  cutoff?: number
+  resonance?: number
+  special?: number
+}
+
+/** Effective-value overrides for Filter 2's curve (type stays from the patch). */
+export interface Filter2Overrides {
+  cutoff?: number
+  resonance?: number
+  morph?: number
+}
+
+/** Linear gain of Filter 1 at `hz`. Optional overrides evaluate the curve at live values. */
+export function filter1Gain(patch: Patch, hz: number, overrides?: Filter1Overrides): number {
   const type = patch.get('filter1type')
-  const fc = cutoffHz(patch.get('filter1cutoff'))
-  const q = resonanceQ(patch.get('filter1resonance'))
+  const cutoff = overrides?.cutoff ?? patch.get('filter1cutoff')
+  const resonance = overrides?.resonance ?? patch.get('filter1resonance')
+  const special = overrides?.special ?? patch.get('filter1special')
+  const fc = cutoffHz(cutoff)
+  const q = resonanceQ(resonance)
   const w = hz / fc
   const r = sections(w, q)
   const plain = sections(w, 0.54)
@@ -86,22 +103,22 @@ export function filter1Gain(patch: Patch, hz: number): number {
       return abs(mul(mul(r.lp, plain.lp), mul(plain.lp, plain.lp)))
     case F1.VOWEL:
     case F1.VOWEL_ALT:
-      return vowelGain(patch, hz)
+      return vowelGain(patch, hz, cutoff, resonance, special)
     default:
       return abs(r.lp)
   }
 }
 
 /** Three formant band-passes, interpolated along the Vowel Order by Control; Cutoff shifts them. */
-function vowelGain(patch: Patch, hz: number): number {
+function vowelGain(patch: Patch, hz: number, cutoff: number, resonance: number, special: number): number {
   const order = VOWEL_ORDERS[patch.get('filter1vowelorder')] ?? VOWEL_ORDERS[0]
-  const pos = (patch.get('filter1special') / 1024) * (order.length - 1)
+  const pos = (special / 1024) * (order.length - 1)
   const i = Math.min(order.length - 2, Math.floor(pos))
   const f = pos - i
   const a = FORMANTS[order[i]]
   const b = FORMANTS[order[i + 1]]
-  const shift = 2 ** ((patch.get('filter1cutoff') - 512) / 512)
-  const q = 4 + resonanceQ(patch.get('filter1resonance'))
+  const shift = 2 ** ((cutoff - 512) / 512)
+  const q = 4 + resonanceQ(resonance)
   let sum: C = [0, 0]
   for (let k = 0; k < 3; k++) {
     const fk = (a[k] + (b[k] - a[k]) * f) * shift
@@ -111,12 +128,12 @@ function vowelGain(patch: Patch, hz: number): number {
 }
 
 /** Linear gain of Filter 2: a state-variable filter morphing LP > BP (or Notch) > HP. */
-export function filter2Gain(patch: Patch, hz: number): number {
-  const fc = cutoffHz(patch.get('filter2cutoff'))
-  const q = resonanceQ(patch.get('filter2resonance'))
+export function filter2Gain(patch: Patch, hz: number, overrides?: Filter2Overrides): number {
+  const fc = cutoffHz(overrides?.cutoff ?? patch.get('filter2cutoff'))
+  const q = resonanceQ(overrides?.resonance ?? patch.get('filter2resonance'))
   const r = sections(hz / fc, q)
   const middle = patch.get('filter2type') === 1 ? r.notch : r.bp
-  const m = (patch.get('filter2morph') / 1024) * 2
+  const m = ((overrides?.morph ?? patch.get('filter2morph')) / 1024) * 2
   const h = m <= 1 ? add(scale(r.lp, 1 - m), scale(middle, m)) : add(scale(middle, 2 - m), scale(r.hp, m - 1))
   return abs(h)
 }

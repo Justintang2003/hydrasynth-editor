@@ -214,6 +214,9 @@ export class HydrasynthSession {
   /**
    * The synth ignores a program change to the patch it is on, so to hear a
    * re-uploaded slot: bank select, a program change away, then back.
+   * Bank 0-7 is a Single-mode bank (A-H) on every Hydrasynth, Deluxe included: its manual
+   * (2.2.0, p. 109) has Bank Select MSB (CC 0) = 0 and LSB (CC 32) = 0-7 for Single A-H,
+   * with Multi banks on LSB 18-22, which this never sends.
    * Timings are Edisyn's (150 ms between, ~200 ms before playing).
    */
   reloadSlot(channel: number, bank: number, patch: number): Promise<void> {

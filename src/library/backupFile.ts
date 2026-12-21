@@ -1,6 +1,8 @@
 // Backup files: patches as the synth sends them in a dump -- per patch its 22 chunk messages
 // (F0 00 20 2B 00 6F <base64> F7), one after another. Other tools that read Hydrasynth patch
 // dumps can read the file too; restore reads it back with decodeBackup.
+// These are the Single-mode banks A-H (also on the Deluxe, whose Multi banks M1-M5 are separate
+// and not part of this format).
 import { decodeMessage, encodeMessage, isHydrasynthSysex } from '../sysex/codec'
 import { BANK_LETTERS, CHUNK_KIND, PATCHES_PER_BANK, PATCH_BYTES, PATCH_CHUNK_COUNT, chunkMessage, parseChunk, patchChunks } from '../sysex/protocol'
 

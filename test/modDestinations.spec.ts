@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { choicesOf } from '../src/params/display'
 import { PARAMS } from '../src/params/generated'
 import { Patch, param } from '../src/params/patch'
-import { DESTINATION_KEYS, destinationOf, freeMacroSlot, freeRoute, modulations } from '../src/ui/modDestinations'
+import { DESTINATION_KEYS, destinationOf, destinationKeysForSourceTokens, freeMacroSlot, freeRoute, modulations, sourceTokensForDestination } from '../src/ui/modDestinations'
 import { fixtureBytes } from './fakeSynth'
 
 const names = choicesOf(param('modmatrix1modtarget')).map(([, l]) => l)
@@ -51,5 +51,38 @@ describe('mod destinations', () => {
     ])
     expect(freeRoute(p)).toBe(2)
     expect(freeMacroSlot(p, 2)).toBe(2)
+  })
+
+  it('resolves bidirectional hover relations between sources and destinations', () => {
+    const p = new Patch(fixtureBytes())
+    for (let r = 1; r <= 32; r++) {
+      p.set(`modmatrix${r}modtarget`, 0)
+      p.set(`modmatrix${r}modsource`, 0)
+    }
+    for (let m = 1; m <= 8; m++) {
+      for (let s = 1; s <= 8; s++) p.set(`macro${m}target${s}`, 0)
+      p.set(`filter1env1amount`, 512)
+      p.set(`filter2env1amount`, 512)
+      p.set(`filter1lfo1amount`, 512)
+      p.set(`filter2lfo1amount`, 512)
+      p.set(`filter1keytrack`, 512)
+      p.set(`filter2keytrack`, 512)
+    }
+    p.set('modmatrix1modsource', 3) // Env 3
+    p.set('modmatrix1modtarget', destinationOf('filter1cutoff')!)
+    p.set('modmatrix2modsource', 11) // LFO 1 Unipolar
+    p.set('modmatrix2modtarget', destinationOf('osc1wavscan')!)
+    p.set('macro2target1', destinationOf('filter2cutoff')!)
+
+    expect([...destinationKeysForSourceTokens(p, ['matrix:3'])]).toEqual(['filter1cutoff'])
+    expect([...destinationKeysForSourceTokens(p, ['matrix:6', 'matrix:11'])]).toEqual(['osc1wavscan'])
+    expect([...destinationKeysForSourceTokens(p, ['macro:2'])]).toEqual(['filter2cutoff'])
+    expect([...sourceTokensForDestination(p, 'filter1cutoff')]).toEqual(['matrix:3'])
+    expect([...sourceTokensForDestination(p, 'filter2cutoff')]).toEqual(['macro:2'])
+    expect([...sourceTokensForDestination(p, 'osc1wavscan')]).toEqual(['matrix:11'])
+    // Built-in filter Env 1 / LFO 1 / Keytrack amounts participate too.
+    p.set('filter1env1amount', 700)
+    expect(sourceTokensForDestination(p, 'filter1cutoff').has('matrix:1')).toBe(true)
+    expect(destinationKeysForSourceTokens(p, ['matrix:1']).has('filter1cutoff')).toBe(true)
   })
 })

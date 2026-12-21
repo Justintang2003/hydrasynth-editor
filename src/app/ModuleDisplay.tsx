@@ -1,28 +1,58 @@
 // The synth's Left display: the wave of an oscillator, the shape of an envelope, an LFO or a
 // filter's response -- and here also a place to edit them by dragging. The dials stay the
 // keyboard-accessible way to set every value these handles change.
-import { useRef } from 'react'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { param, type Patch } from '../params/patch'
 import { F_MAX, F_MIN, cutoffHz, filter1Gain, filter2Gain, responseCurve } from '../ui/filterResponse'
-import { envelopeShape, lfoAt, lfoLevel, type Point } from '../ui/shapes'
+import { envelopeShape, lfoShape, type Point } from '../ui/shapes'
 import { useWaveCycles } from '../ui/waveCycles'
 import { morphAt } from '../ui/waves'
 import { Stepper } from './controls/Stepper'
+import { getLiveDelta, liveParamValue, subscribeLiveMod } from './liveMod'
+import { useModulations } from './Modulation'
 import { useEditor, useGesture } from './store'
+import { getUiScale } from './uiScale'
 import { WaveMorphPicture, WavePicture } from './WavePicture'
 
 const W = 360
 const H = 140
 const PAD = 10
-const X = (x: number) => PAD + x * (W - 2 * PAD)
-const Y = (y: number) => H - PAD - y * (H - 2 * PAD)
+const noopSubscribe = () => () => {}
+const zeroSnapshot = () => ''
 
-const path = (pts: Point[]) => pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join(' ')
+/**
+ * Tracks an editable graph's real (un-zoomed) pixel size. Graphs drawn with these use a 1:1
+ * viewBox, so their geometry reshapes with whatever aspect ratio the card gives them: slopes
+ * adapt naturally, strokes stay even and handles stay round instead of being stretched.
+ */
+function useSvgSize(ref: React.RefObject<SVGSVGElement>) {
+  const [size, setSize] = useState({ w: W, h: H })
+  useLayoutEffect(() => {
+    const svg = ref.current
+    if (!svg) return
+    const measure = () => {
+      const r = svg.getBoundingClientRect()
+      const s = getUiScale() || 1
+      const w = Math.round((r.width / s) * 10) / 10
+      const h = Math.round((r.height / s) * 10) / 10
+      if (!(w > 1 && h > 1)) return
+      setSize((prev) => (Math.abs(prev.w - w) < 0.5 && Math.abs(prev.h - h) < 0.5 ? prev : { w, h }))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(svg)
+    return () => ro.disconnect()
+  }, [ref])
+  return size
+}
 
 /** Pointer position in the SVG's viewBox units. */
 function svgPoint(svg: SVGSVGElement, e: React.PointerEvent): { x: number; y: number } {
   const r = svg.getBoundingClientRect()
-  return { x: ((e.clientX - r.left) / r.width) * W, y: ((e.clientY - r.top) / r.height) * H }
+  const vb = svg.viewBox.baseVal
+  const w = vb && vb.width > 0 ? vb.width : W
+  const h = vb && vb.height > 0 ? vb.height : H
+  return { x: ((e.clientX - r.left) / r.width) * w, y: ((e.clientY - r.top) / r.height) * h }
 }
 
 /**
@@ -32,7 +62,7 @@ function svgPoint(svg: SVGSVGElement, e: React.PointerEvent): { x: number; y: nu
 function Handle<T>({
   cx,
   cy,
-  r = 6,
+  r = 3,
   title,
   begin,
   move,
@@ -80,6 +110,13 @@ function Handle<T>({
 
 function EnvelopeGraph({ patch, env }: { patch: Patch; env: number }) {
   const set = useEditor((s) => s.set)
+  const svgRef = useRef<SVGSVGElement>(null)
+  const { w, h } = useSvgSize(svgRef)
+  // Drawn in real pixel units of the box it is given: the envelope reshapes with the card's
+  // aspect ratio instead of being stretched from a fixed 360x140 drawing.
+  const ex = (x: number) => PAD + x * (w - 2 * PAD)
+  const ey = (y: number) => h - PAD - y * (h - 2 * PAD)
+  const epath = (pts: Point[]) => pts.map((p, i) => `${i ? 'L' : 'M'}${ex(p.x).toFixed(1)},${ey(p.y).toFixed(1)}`).join(' ')
   const { points, marks, sustain } = envelopeShape(patch, env)
   const p = `env${env}`
   const timeKey = (name: string) => `${p}${name}sync${patch.get(`${p}bpmsync`) ? 'on' : 'off'}`
@@ -89,7 +126,7 @@ function EnvelopeGraph({ patch, env }: { patch: Patch; env: number }) {
     const def = param(key)
     return {
       begin: () => patch.get(key),
-      move: (start: number, { dx }: { dx: number }) => set(key, start + (dx * (def.max - def.min)) / (W - 2 * PAD)),
+      move: (start: number, { dx }: { dx: number }) => set(key, start + (dx * (def.max - def.min)) / (w - 2 * PAD)),
     }
   }
   /** Dragging a segment's middle bends it; `sign` is which way is a fast start. */
@@ -100,53 +137,87 @@ function EnvelopeGraph({ patch, env }: { patch: Patch; env: number }) {
   const mid = (a: number, b: number, from: number, to: number) => {
     const x = (marks[a] + marks[b]) / 2
     const near = points.reduce((best, q) => (Math.abs(q.x - x) < Math.abs(best.x - x) ? q : best), points[0])
-    return { cx: X(x), cy: Y(from === to ? from : near.y) }
+    return { cx: ex(x), cy: ey(from === to ? from : near.y) }
   }
-  const area = `${path(points)} L${W - PAD},${H - PAD} L${PAD},${H - PAD} Z`
+  const area = `${epath(points)} L${w - PAD},${h - PAD} L${PAD},${h - PAD} Z`
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="screen__graph screen__graph--edit" aria-label={`Envelope ${env}: drag the points to edit`}>
+    <svg ref={svgRef} viewBox={`0 0 ${w} ${h}`} className="screen__graph screen__graph--edit" aria-label={`Envelope ${env}: drag the points to edit`}>
       {marks.slice(1, -1).map((m, i) => (
-        <line key={i} x1={X(m)} x2={X(m)} y1={PAD} y2={H - PAD} className="screen__grid" />
+        <line key={i} x1={ex(m)} x2={ex(m)} y1={PAD} y2={h - PAD} className="screen__grid" />
       ))}
-      <line x1={PAD} x2={W - PAD} y1={H - PAD} y2={H - PAD} className="screen__grid" />
+      <line x1={PAD} x2={w - PAD} y1={h - PAD} y2={h - PAD} className="screen__grid" />
       <path d={area} className="screen__area" />
-      <path d={path(points)} className="screen__line" />
+      <path d={epath(points)} className="screen__line" />
       {/* Later handles sit on top where they meet: Attack wins over Delay and Hold at 0. */}
-      <Handle cx={X(marks[1])} cy={Y(0)} title="Delay" {...time('delay')} />
-      <Handle cx={X(marks[3])} cy={Y(1)} title="Hold" {...time('hold')} />
-      <Handle cx={X(marks[2])} cy={Y(1)} title="Attack" {...time('attack')} />
+      <Handle cx={ex(marks[1])} cy={ey(0)} title="Delay" {...time('delay')} />
+      <Handle cx={ex(marks[3])} cy={ey(1)} title="Hold" {...time('hold')} />
+      <Handle cx={ex(marks[2])} cy={ey(1)} title="Attack" {...time('attack')} />
       <Handle
-        cx={X(marks[4])}
-        cy={Y(sustain)}
+        cx={ex(marks[4])}
+        cy={ey(sustain)}
         title="Decay (sideways), Sustain (up and down)"
         begin={() => patch.get(timeKey('decay'))}
         move={(start, { dx, y }) => {
           const key = timeKey('decay')
           const def = param(key)
-          set(key, start + (dx * (def.max - def.min)) / (W - 2 * PAD))
-          set(`${p}sustain`, (1 - (y - PAD) / (H - 2 * PAD)) * 1024)
+          set(key, start + (dx * (def.max - def.min)) / (w - 2 * PAD))
+          set(`${p}sustain`, (1 - (y - PAD) / (h - 2 * PAD)) * 1024)
         }}
       />
-      <Handle cx={X(marks[6])} cy={Y(0)} title="Release" {...time('release')} />
-      <Handle r={4} {...mid(1, 2, 0, 1)} title="Attack curve (up and down)" {...curve('atk', -1)} />
-      <Handle r={4} {...mid(3, 4, 1, sustain)} title="Decay curve (up and down)" {...curve('dec', 1)} />
-      <Handle r={4} {...mid(5, 6, sustain, 0)} title="Release curve (up and down)" {...curve('rel', 1)} />
+      <Handle cx={ex(marks[6])} cy={ey(0)} title="Release" {...time('release')} />
+      <Handle r={2.5} {...mid(1, 2, 0, 1)} title="Attack curve (up and down)" {...curve('atk', -1)} />
+      <Handle r={2.5} {...mid(3, 4, 1, sustain)} title="Decay curve (up and down)" {...curve('dec', 1)} />
+      <Handle r={2.5} {...mid(5, 6, sustain, 0)} title="Release curve (up and down)" {...curve('rel', 1)} />
     </svg>
   )
 }
 
 
 function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
-  const level = lfoLevel(patch, lfo)
-  const N = 240
-  const CYCLES = 2
-  const points = Array.from({ length: N + 1 }, (_, i) => ({ x: i / N, y: 0.5 + 0.5 * level * lfoAt(patch, lfo, (i / N) * CYCLES) }))
+  const svgRef = useRef<SVGSVGElement>(null)
+  const { w, h } = useSvgSize(svgRef)
+  const shape = lfoShape(patch, lfo)
+  // Drawn in real pixels of the box it is given, like the envelope: the Overview's small
+  // cards get tighter padding and lighter strokes so the curve keeps as much of the box as
+  // it can, while the Module Detail page keeps the roomier display look.
+  const compact = Math.min(w, h) < 64
+  const pad = Math.min(PAD, Math.max(2, Math.min(w, h) * 0.12))
+  const lx = (x: number) => pad + x * (w - 2 * pad)
+  const ly = (y: number) => h - pad - y * (h - 2 * pad)
+  const d = shape.points.map((p, i) => `${i ? 'L' : 'M'}${lx(p.x).toFixed(1)},${ly(p.y).toFixed(1)}`).join(' ')
+  const stroke = compact ? 1.25 : 2
+  const grid = compact ? 0.6 : 1
+  // Delay and Fade In boundaries, when either takes up visible time.
+  const delayLine = shape.delayX > 0.004
+  const fadeLine = shape.fadeX - shape.delayX > 0.004 && shape.fadeX < 0.996
   return (
     <Stepper paramKey={`lfo${lfo}wave`} showName>
-      <svg viewBox={`0 0 ${W} ${H}`} className="screen__graph" aria-hidden="true">
-        <line x1={PAD} x2={W - PAD} y1={H / 2} y2={H / 2} className="screen__grid" />
-        <line x1={W / 2} x2={W / 2} y1={PAD} y2={H - PAD} className="screen__grid" />
-        <path d={path(points)} className="screen__line" />
+      <svg ref={svgRef} viewBox={`0 0 ${w} ${h}`} className="screen__graph" aria-hidden="true">
+        <line x1={pad} x2={w - pad} y1={h / 2} y2={h / 2} className="screen__grid" style={{ strokeWidth: grid }} />
+        <line x1={w / 2} x2={w / 2} y1={pad} y2={h - pad} className="screen__grid" style={{ strokeWidth: grid }} />
+        {delayLine && (
+          <line
+            x1={lx(shape.delayX)}
+            x2={lx(shape.delayX)}
+            y1={pad}
+            y2={h - pad}
+            className="screen__mark"
+            style={{ strokeWidth: grid }}
+          />
+        )}
+        {fadeLine && (
+          <line
+            x1={lx(shape.fadeX)}
+            x2={lx(shape.fadeX)}
+            y1={pad}
+            y2={h - pad}
+            className="screen__mark"
+            style={{ strokeWidth: grid }}
+          />
+        )}
+        <path d={d} className="screen__line" style={{ strokeWidth: stroke }} />
+        {/* The wave's starting value; it moves with Phase, Phase shifting the curve. */}
+        <circle cx={lx(shape.start.x)} cy={ly(shape.start.y)} r={compact ? 1.4 : 2.5} className="screen__start" />
       </svg>
     </Stepper>
   )
@@ -196,31 +267,64 @@ function Morph({ patch, osc }: { patch: Patch; osc: number }) {
 
 const DB_TOP = 24
 const DB_BOTTOM = -48
-const dbY = (db: number) => PAD + ((DB_TOP - Math.max(DB_BOTTOM, Math.min(DB_TOP, db))) / (DB_TOP - DB_BOTTOM)) * (H - 2 * PAD)
-const freqX = (hz: number) => PAD + (Math.log(hz / F_MIN) / Math.log(F_MAX / F_MIN)) * (W - 2 * PAD)
-/** Cutoff 0..1024 is linear in x (the graph's log axis), so a pointer's x is a cutoff value. */
-const xToValue = (x: number) => ((x - PAD) / (W - 2 * PAD)) * 1024
 
 function FilterGraph({ patch, filter }: { patch: Patch; filter: 1 | 2 }) {
   const set = useEditor((s) => s.set)
+  const svgRef = useRef<SVGSVGElement>(null)
+  const { w, h } = useSvgSize(svgRef)
+  const mods = useModulations()
   const f = `filter${filter}`
-  const gain = filter === 1 ? (hz: number) => filter1Gain(patch, hz) : (hz: number) => filter2Gain(patch, hz)
-  const curve = responseCurve(gain)
-  const d = curve.map((p, i) => `${i ? 'L' : 'M'}${X(p.x).toFixed(1)},${dbY(p.db).toFixed(1)}`).join(' ')
   const vowel = filter === 1 && [10, 16].includes(patch.get('filter1type'))
+  // Live modulation only matters for params that shape the response (cutoff always can move
+  // through its built-in Env 1 / LFO 1 / Keytrack amounts; the rest only when modulated).
+  const curveKeys = [`${f}cutoff`, `${f}resonance`]
+  if (vowel) curveKeys.push('filter1special')
+  if (filter === 2) curveKeys.push('filter2morph')
+  const liveKeys = curveKeys.filter((k) => (mods.get(k)?.length ?? 0) > 0)
+  const builtin = ['env1amount', 'lfo1amount', 'keytrack'].some((k) => patch.get(`${f}${k}`) !== 512)
+  if (builtin && !liveKeys.includes(`${f}cutoff`)) liveKeys.push(`${f}cutoff`)
+  useSyncExternalStore(
+    liveKeys.length ? subscribeLiveMod : noopSubscribe,
+    liveKeys.length ? () => liveKeys.map((k) => getLiveDelta(k)).join('|') : zeroSnapshot,
+  )
+
+  const valueOf = (key: string) => liveParamValue(key, patch.get(key))
+  const cutoff = valueOf(`${f}cutoff`)
+  const resonance = valueOf(`${f}resonance`)
+  const special = filter === 1 ? valueOf('filter1special') : 0
+  const morph = filter === 2 ? valueOf('filter2morph') : 0
+  const gain =
+    filter === 1
+      ? (hz: number) => filter1Gain(patch, hz, { cutoff, resonance, special })
+      : (hz: number) => filter2Gain(patch, hz, { cutoff, resonance, morph })
+  const curve = responseCurve(gain)
+
+  // Draw in the box's real pixels (like the envelope/LFO graphs): the filter can be shrunk
+  // sideways beside its extra knobs without stretching strokes or handles.
+  const pad = Math.min(PAD, Math.max(2, Math.min(w, h) * 0.12))
+  const plotW = Math.max(1, w - 2 * pad)
+  const plotH = Math.max(1, h - 2 * pad)
+  const gx = (x: number) => pad + x * plotW
+  const dbY = (db: number) =>
+    pad + ((DB_TOP - Math.max(DB_BOTTOM, Math.min(DB_TOP, db))) / (DB_TOP - DB_BOTTOM)) * plotH
+  const freqX = (hz: number) => pad + (Math.log(hz / F_MIN) / Math.log(F_MAX / F_MIN)) * plotW
+  /** Cutoff 0..1024 is linear in x (the graph's log axis), so a pointer's x is a cutoff value. */
+  const xToValue = (x: number) => ((x - pad) / plotW) * 1024
+
+  const d = curve.map((p, i) => `${i ? 'L' : 'M'}${gx(p.x).toFixed(1)},${dbY(p.db).toFixed(1)}`).join(' ')
   // On Vowel the sideways drag moves the formants (Formant / Control) instead of a cutoff.
   const xKey = vowel ? 'filter1special' : `${f}cutoff`
-  const handleX = vowel ? X(patch.get('filter1special') / 1024) : freqX(cutoffHz(patch.get(`${f}cutoff`)))
-  const handleHz = F_MIN * (F_MAX / F_MIN) ** ((handleX - PAD) / (W - 2 * PAD))
+  const handleX = vowel ? gx(special / 1024) : freqX(cutoffHz(cutoff))
+  const handleHz = F_MIN * (F_MAX / F_MIN) ** ((handleX - pad) / plotW)
   const handleY = dbY(20 * Math.log10(Math.max(1e-6, gain(handleHz))))
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="screen__graph screen__graph--edit" aria-label={`Filter ${filter}: drag the point to edit`}>
+    <svg ref={svgRef} viewBox={`0 0 ${w} ${h}`} className="screen__graph screen__graph--edit" aria-label={`Filter ${filter}: drag the point to edit`}>
       {[100, 1000, 10000].map((hz) => (
-        <line key={hz} x1={freqX(hz)} x2={freqX(hz)} y1={PAD} y2={H - PAD} className="screen__grid" />
+        <line key={hz} x1={freqX(hz)} x2={freqX(hz)} y1={pad} y2={h - pad} className="screen__grid" />
       ))}
-      <line x1={PAD} x2={W - PAD} y1={dbY(0)} y2={dbY(0)} className="screen__grid" />
-      <line x1={handleX} x2={handleX} y1={PAD} y2={H - PAD} className="screen__cutoff" />
-      <path d={`${d} L${W - PAD},${H - PAD} L${PAD},${H - PAD} Z`} className="screen__area" />
+      <line x1={pad} x2={w - pad} y1={dbY(0)} y2={dbY(0)} className="screen__grid" />
+      <line x1={handleX} x2={handleX} y1={pad} y2={h - pad} className="screen__cutoff" />
+      <path d={`${d} L${w - pad},${h - pad} L${pad},${h - pad} Z`} className="screen__area" />
       <path d={d} className="screen__line" />
       <Handle
         cx={handleX}

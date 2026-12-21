@@ -40,3 +40,69 @@ export function centerValue(def: ParamDef): number | undefined {
   centers.set(def.key, center)
   return center
 }
+
+
+/** Numeric part of a display label (e.g. "47.0", "50%", "300ms", "1.00s", "<64.0"). */
+function labelNumber(text: string): { value: number; unit: string } | null {
+  let s = text.trim()
+  s = s.replace(/^[<>]+/, '').replace(/[<>]+$/, '')
+  const m = /^([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))\s*(%|db|ms|s)?$/i.exec(s)
+  if (!m) return null
+  let value = parseFloat(m[1].replace(',', '.'))
+  let unit = (m[3] ?? '').toLowerCase()
+  if (unit === 's') {
+    value *= 1000
+    unit = 'ms'
+  }
+  return { value, unit }
+}
+
+/**
+ * Turns text typed into a dial's value editor back into a raw parameter value.
+ * Accepts an exact displayed label first, then a numeric value matched against the display
+ * table (tie-broken by proximity to `current`), or a plain raw value with displayOffset.
+ */
+export function parseDisplayValue(def: ParamDef, text: string, current = def.min): number | null {
+  const s = text.trim()
+  if (!s) return null
+  const lower = s.toLowerCase()
+  // 1. Exact formatted label anywhere in the range (names, divisions, etc.).
+  let exact: number | null = null
+  let exactNear = Infinity
+  for (let v = def.min; v <= def.max; v++) {
+    if (formatValue(def, v).trim().toLowerCase() !== lower) continue
+    const near = Math.abs(v - current)
+    if (near < exactNear) {
+      exact = v
+      exactNear = near
+    }
+  }
+  if (exact !== null) return exact
+  // 2. Numeric text.
+  const parsed = labelNumber(s)
+  if (!parsed) return null
+  if (def.display !== undefined) {
+    const table = DISPLAY_TABLES[def.display] ?? []
+    let best: number | null = null
+    let bestDiff = Infinity
+    let bestNear = Infinity
+    for (let i = 0; i < table.length; i++) {
+      const lab = labelNumber(table[i])
+      if (!lab) continue
+      if (parsed.unit && lab.unit && parsed.unit !== lab.unit) continue
+      const diff = Math.abs(parsed.value - lab.value)
+      const near = Math.abs(def.min + i - current)
+      if (diff < bestDiff - 1e-9 || (Math.abs(diff - bestDiff) <= 1e-9 && near < bestNear)) {
+        best = def.min + i
+        bestDiff = diff
+        bestNear = near
+      }
+    }
+    if (best === null) return null
+    return Math.max(def.min, Math.min(def.max, best))
+  }
+  if (def.options || def.choices !== undefined) return null
+  if (parsed.unit) return null
+  const raw = parsed.value + (def.displayOffset ?? 0)
+  return Math.max(def.min, Math.min(def.max, Math.round(raw)))
+}

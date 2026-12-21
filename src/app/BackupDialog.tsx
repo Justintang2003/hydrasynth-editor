@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { isDeluxePort } from '../midi/portName'
 import { BANK_LETTERS, PATCHES_PER_BANK } from '../sysex/protocol'
 import { useEditor } from './store'
 
@@ -8,6 +9,8 @@ const estimateSeconds = (banks: number) => Math.round(banks * PATCHES_PER_BANK *
 export function BackupDialog() {
   const backup = useEditor((s) => s.backup)
   const connected = useEditor((s) => s.connection.status === 'connected')
+  const port = useEditor((s) => (s.connection.status === 'connected' ? s.connection.port : ''))
+  const deluxe = isDeluxePort(port)
   const connect = useEditor((s) => s.connect)
   const start = useEditor((s) => s.startBackup)
   const cancel = useEditor((s) => s.cancelBackup)
@@ -61,6 +64,11 @@ export function BackupDialog() {
           <p className="backup-dialog__note">
             {banks.length * PATCHES_PER_BANK} patches, about {estimateSeconds(banks.length)} seconds. The synth’s panel pauses briefly for each patch.
           </p>
+          {deluxe && (
+            <p className="backup-dialog__note">
+              Hydrasynth Deluxe: these are the Single-mode banks A–H. Multi patches (banks M1–M5) aren’t read or backed up.
+            </p>
+          )}
           <div className="write-dialog__actions">
             <button type="button" className="function-button" onClick={close}>
               Cancel

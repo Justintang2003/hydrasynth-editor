@@ -87,13 +87,29 @@ describe('PatchSync, from the synth’s panel', () => {
     expect(sync.get().patch!.get('env1delaysyncon')).toBe(5)
   })
 
-  it('stops following once the synth changes patch, and says so', async () => {
+  it('follows a patch change made on the synth panel directly, discarding local edits', async () => {
     const { synth, sync } = await setup()
+    sync.set('filter1cutoff', 900)
+    sync.setName('Unsaved edit')
+    expect(sync.get().dirty).toBe(true)
+    const sentBefore = synth.channelMessages.length
     synth.panel([0xb0, 0, 0], [0xb0, 32, 5], [0xc0, 17])
-    expect(sync.get().synthSwitched).toEqual({ bank: 5, patch: 17 })
-    const cutoff = sync.get().patch!.get('filter1cutoff')
-    synth.panel(...knob(8232, 8))
-    expect(sync.get().patch!.get('filter1cutoff')).toBe(cutoff)
+    await settle(sync.settled())
+    const s = sync.get()
+    expect(s.origin).toEqual({ bank: 5, patch: 17 })
+    expect(s.playing).toEqual({ kind: 'slot', slot: { bank: 5, patch: 17 } })
+    expect(s.dirty).toBe(false)
+    expect(s.patch?.name).toBe('Sawpressive GD')
+    expect(s.undoLabel).toBeNull()
+    // The synth is already on that slot: following must not send another program change back.
+    expect(synth.channelMessages.slice(sentBefore)).not.toContainEqual([0xc0, 17])
+    expect(synth.channelMessages.slice(sentBefore)).not.toContainEqual([0xc0, 0])
+    // Knobs now follow the newly loaded patch.
+    const cutoff = s.patch!.get('filter1cutoff')
+    synth.panel(...knob(8232, 1528))
+    await settle(sync.settled())
+    expect(sync.get().patch!.get('filter1cutoff')).toBe(191)
+    expect(sync.get().patch!.get('filter1cutoff')).not.toBe(cutoff)
   })
 
   it('ignores other MIDI channels', async () => {

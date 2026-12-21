@@ -159,3 +159,149 @@ export function lfoAt(patch: Patch, lfo: number, c: number): number {
 
 /** The LFO's level as 0..1 of full depth (lfoNlevel 0..1024). */
 export const lfoLevel = (patch: Patch, lfo: number) => Math.min(1, patch.get(`lfo${lfo}level`) / 1024)
+
+/** Seconds the LFO picture spans when its Rate fits in it: 2 s at the 120 BPM drawing tempo. */
+export const LFO_WINDOW = 2
+/** Readability cap on cycles in one picture; past it faster Rates share the same dense view. */
+export const LFO_MAX_CYCLES = 16
+
+/**
+ * Seconds of one cycle from the LFO's synced Rate labels: "1/4", "1/4 D", "1/4 T", or a
+ * plain number. Unlike the envelope and Delay / Fade In tables, the synced Rate table lists
+ * its plain numbers at the fast end: 64, 32, 24, 16, 12, 8 cycles per whole note.
+ */
+function lfoRateDivisionSeconds(text: string): number {
+  const t = text.trim()
+  const beat = 60 / DRAW_BPM
+  let m: RegExpMatchArray | null
+  if ((m = t.match(/^(\d+)\/(\d+)\s*([DT])?$/))) {
+    const wholeNotes = Number(m[1]) / Number(m[2])
+    const dotted = m[3] === 'D' ? 1.5 : m[3] === 'T' ? 2 / 3 : 1
+    return wholeNotes * 4 * beat * dotted
+  }
+  if ((m = t.match(/^(\d+)$/))) {
+    const n = Number(m[1])
+    return n > 0 ? (4 / n) * beat : 0
+  }
+  return 0
+}
+
+/** The LFO's rate in Hz, from whichever of its free (Hz) or BPM-synced Rate params is active. */
+export function lfoRateHz(patch: Patch, lfo: number): number {
+  const p = `lfo${lfo}`
+  const sync = patch.get(`${p}bpmsync`) !== 0
+  const key = `${p}ratesync${sync ? 'on' : 'off'}`
+  const text = formatValue(param(key), patch.get(key)).trim()
+  if (sync) {
+    const sec = lfoRateDivisionSeconds(text)
+    if (sec > 0) return 1 / sec
+  } else {
+    const hz = parseFloat(text.replace(',', '.'))
+    if (Number.isFinite(hz) && hz > 0) return hz
+  }
+  return 1
+}
+
+/** Seconds before the wave starts (the LFO's Delay), from the active free or synced param. */
+export function lfoDelaySeconds(patch: Patch, lfo: number): number {
+  const p = `lfo${lfo}`
+  const key = `${p}delaysync${patch.get(`${p}bpmsync`) ? 'on' : 'off'}`
+  return displayedSeconds(formatValue(param(key), patch.get(key)))
+}
+
+/** Seconds the LFO takes to fade in (its Fade In), from the active free or synced param. */
+export function lfoFadeSeconds(patch: Patch, lfo: number): number {
+  const p = `lfo${lfo}`
+  const sync = patch.get(`${p}bpmsync`) !== 0
+  const key = `${p}fadeinsync${sync ? 'on' : 'off'}`
+  const text = formatValue(param(key), patch.get(key)).trim()
+  // Un-synced Fade In is shown as whole milliseconds without a unit ("5943" = 5.943 s).
+  if (!sync && /^[\d.]+$/.test(text)) return Number(text) / 1000
+  return displayedSeconds(text)
+}
+
+export interface LfoShape {
+  /** Points in 0..1 on both axes; y = 0.5 is the LFO's zero, 0 and 1 its swing at full Level. */
+  points: Point[]
+  /** Where the Delay ends and the wave starts, 0..1 across the picture. */
+  delayX: number
+  /** Where the Fade In reaches full level, 0..1 across the picture. */
+  fadeX: number
+  /** Where the wave starts (after Delay), in the picture's x and y. */
+  start: Point
+  /** Seconds the picture spans. */
+  window: number
+  /** Cycles drawn across the time after Delay: 1..LFO_MAX_CYCLES (always 1 in One-Shot). */
+  cycles: number
+  oneShot: boolean
+}
+
+/**
+ * The LFO's picture on a time axis: flat during Delay, amplitude ramp during Fade In, then
+ * full swing scaled by Level, at the actual Rate (free Hz or BPM-synced division). The window
+ * is 2 s at 120 BPM, widened for slow Rates or a long Delay / Fade In so at least a whole
+ * cycle is visible after the fade completes; past LFO_MAX_CYCLES the drawn cycles are capped.
+ * One-Shot draws a single cycle, then holds the value it ended on. Trig Sync only decides
+ * when the LFO re-triggers, which a still picture cannot show.
+ */
+export function lfoShape(patch: Patch, lfo: number): LfoShape {
+  const p = `lfo${lfo}`
+  const hz = lfoRateHz(patch, lfo)
+  const period = 1 / hz
+  const delay = lfoDelaySeconds(patch, lfo)
+  const fade = lfoFadeSeconds(patch, lfo)
+  const level = lfoLevel(patch, lfo)
+  // One-Shot On plays one cycle and stops; Step (the one-shot option for the Step wave) is
+  // drawn the same way, as a single cycle.
+  const oneShot = patch.get(`${p}oneshot`) !== 0
+  const window = oneShot
+    ? delay + fade + 2 * period
+    : Math.max(LFO_WINDOW, period, delay + fade + period)
+  const active = window - delay
+  const cycles = oneShot ? 1 : Math.min(active * hz, LFO_MAX_CYCLES)
+
+  const wave = patch.get(`${p}wave`)
+  const steps = wave === STEP ? Math.max(2, Math.min(64, patch.get(`${p}steps`))) : 0
+  const perCycle = Math.max(64, steps * 2)
+  const N = Math.min(1024, Math.max(120, Math.ceil(cycles * perCycle)))
+
+  const envelope = (t: number) => {
+    if (t < delay) return 0
+    return fade > 0 ? Math.min(1, (t - delay) / fade) : 1
+  }
+  const yAt = (t: number): number => {
+    if (t < delay) return 0.5
+    // One-Shot runs its cycle in real time and then holds the value it ended on; otherwise
+    // past the cycle cap the drawn cycles are squeezed into the window rather than dropped.
+    const c = oneShot ? Math.min((t - delay) * hz, 1 - 1e-6) : ((t - delay) / active) * cycles
+    return 0.5 + 0.5 * level * envelope(t) * lfoAt(patch, lfo, c)
+  }
+
+  const points: Point[] = []
+  if (delay > 0) points.push({ x: 0, y: 0.5 }, { x: delay / window, y: 0.5 })
+  if (oneShot) {
+    for (let i = 0; i <= N; i++) {
+      const t = delay + (i / N) * period
+      points.push({ x: t / window, y: yAt(t) })
+    }
+    // After the cycle the held value only changes with the Fade In (a straight ramp), so
+    // the fade's end and the window's end draw the rest exactly.
+    const fadeEnd = delay + fade
+    if (fadeEnd > delay + period + 1e-9 && fadeEnd < window) points.push({ x: fadeEnd / window, y: yAt(fadeEnd) })
+    points.push({ x: 1, y: yAt(window) })
+  } else {
+    for (let i = 0; i <= N; i++) {
+      const t = delay + (i / N) * active
+      points.push({ x: t / window, y: yAt(t) })
+    }
+  }
+  return {
+    points,
+    delayX: delay / window,
+    fadeX: Math.min(1, (delay + fade) / window),
+    start: { x: delay / window, y: yAt(delay) },
+    window,
+    cycles,
+    oneShot,
+  }
+}

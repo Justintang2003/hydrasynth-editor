@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { isDeluxePort } from '../midi/portName'
 import { param, type Patch } from '../params/patch'
 import { MIRRORS, MODULES, type ModuleLayout, type Page, type Slot } from '../ui/layout'
 import { destinationOf } from '../ui/modDestinations'
@@ -169,7 +170,8 @@ function ParamTable({ rows }: { rows: Page[] }) {
               <th scope="row">{row.title.replace(/^Macro \d /, '')}</th>
               {row.slots.map((slot, i) => {
                 const key = visibleKey(slot, patch)
-                if (key === null || (unassigned(row, patch) && param(key).widget !== 'choice')) return <td key={i} />
+                if (key === null) return <td key={i} />
+                if (unassigned(row, patch) && param(key).widget !== 'choice') return <td key={i}><DialPlaceholder /></td>
                 const label = param(key).labels[0] ?? key
                 return (
                   <td key={i}>
@@ -184,10 +186,25 @@ function ParamTable({ rows }: { rows: Page[] }) {
   )
 }
 
+/** The footprint of a dial that does nothing on an unassigned route or macro destination. */
+function DialPlaceholder() {
+  return (
+    <div className="param-shell" aria-hidden="true">
+      <div className="control dial param-placeholder">
+        <span className="control__head" />
+        <div className="dial__wrap">
+          <span className="dial__knob" />
+        </div>
+        <span className="control__value">&mdash;</span>
+      </div>
+    </div>
+  )
+}
+
 /**
  * A mod matrix route or macro assignment that doesn't modulate anything yet: a route without a source
- * or a destination, a macro assignment without a destination. Its dials do nothing, so they're left
- * out; its selects stay, to assign it.
+ * or a destination, a macro assignment without a destination. Its dials do nothing, so they show as
+ * inert placeholders; its selects stay, to assign it.
  */
 function unassigned(row: Page, patch: Patch): boolean {
   const keys = row.slots.filter((s): s is string => typeof s === 'string')
@@ -231,13 +248,27 @@ export function ModuleEditor() {
   const id = useEditor((s) => s.module)
   const hasPatch = useEditor((s) => !!s.sync?.patch)
   const connected = useEditor((s) => s.connection.status === 'connected')
+  const port = useEditor((s) => (s.connection.status === 'connected' ? s.connection.port : ''))
+  const deluxe = isDeluxePort(port)
   const module: ModuleLayout | undefined = MODULES.find((m) => m.id === id)
   useRevealedRow()
   if (!hasPatch) {
     return (
       <section className="module-editor module-editor--empty">
         {connected ? (
-          <p>Open a patch from the synth to edit it. Its sound changes on the synth as you turn the controls here.</p>
+          <>
+            <p>
+              The synth’s current sound is left untouched. Open a slot with <strong>Open</strong> in the top bar to load
+              and edit it (the synth switches to that slot), start from the <strong>Init</strong> patch, or send a patch
+              from the ☰ menu. Its sound then changes as you turn the controls here.
+            </p>
+            {deluxe && (
+              <p>
+                Hydrasynth Deluxe: this editor works on the Single-mode patches in banks A–H. Multi patches (banks
+                M1–M5) aren’t shown or edited here; if the synth is in Multi mode, switch it to Single mode first.
+              </p>
+            )}
+          </>
         ) : (
           // First visit: what the synth needs before Connect works, and a way in without one.
           <div className="module-editor__start">

@@ -30,9 +30,26 @@ export const PATCH_BYTES = 21 * PATCH_CHUNK_SIZE + 102
 /** `03 00 BANK` + 128 names of 18 bytes (16 + `00` + `:`), the last without its `:`. */
 export const NAMES_BYTES = 3 + 128 * 18 - 1
 
+/**
+ * Single-mode patch banks. They are the same across the Hydrasynth family: Desktop ("DR"),
+ * Keyboard, Explorer and Deluxe each hold 8 banks (A-H) of 128 Single patches (Deluxe manual
+ * 2.2.0, pp. 100, 109: bank-select LSB 0-7). The Deluxe adds 5 banks of 128 Multi patches
+ * (M1-M5, bank-select LSB 18-22), which this editor deliberately doesn't address.
+ */
 export const BANK_COUNT = 8
 export const PATCHES_PER_BANK = 128
 export const BANK_LETTERS = 'ABCDEFGH'
+
+/**
+ * Patch categories stored in patch byte 8 (see generated CHOICE_TABLES[3]). Kept here so the
+ * store, the inline strip menu bridge and tests share one ordered list.
+ */
+export const PATCH_CATEGORY_NAMES = [
+  'Ambient', 'Arp', 'Bass', 'BassLead', 'Brass', 'Chord', 'Drum', 'E-piano', 'FX',
+  'FxMusic', 'Keys', 'Lead', 'Organ', 'Pad', 'Perc', 'Rhythmic', 'Sequence',
+  'Strings', 'Vocal',
+] as const
+export const PATCH_CATEGORY_COUNT = PATCH_CATEGORY_NAMES.length
 
 export const handshake = () => [CMD.handshake, 0x00]
 export const versionRequest = () => [CMD.versionRequest, 0x00]

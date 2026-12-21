@@ -47,6 +47,11 @@ export const destinationOf = (key: string): number | undefined => DESTINATION_OF
 
 export type Modulation = { kind: 'matrix'; route: number } | { kind: 'macro'; macro: number; slot: number }
 
+/** Patch param key holding the depth of a matrix route or macro assignment. */
+export function modulationDepthKey(m: Modulation): string {
+  return m.kind === 'matrix' ? `modmatrix${m.route}depth` : `macro${m.macro}depth${m.slot}`
+}
+
 export const MATRIX_ROUTES = 32
 export const MACROS = 8
 export const MACRO_SLOTS = 8
@@ -67,6 +72,61 @@ export function modulations(patch: Patch): Map<string, Modulation[]> {
       const dest = patch.get(`macro${macro}target${slot}`)
       if (dest) add(dest, { kind: 'macro', macro, slot })
     }
+  return out
+}
+
+/**
+ * Overview hover relationship helpers.
+ * Source tokens are "matrix:<sourceId>" or "macro:<macroNumber>". A source can be an LFO card
+ * carrying both its bipolar (6–10) and unipolar (11–15) matrix ids.
+ */
+export function destinationKeysForSourceTokens(patch: Patch, tokens: Iterable<string>): Set<string> {
+  const wanted = new Set(tokens)
+  const out = new Set<string>()
+  const addDest = (dest: number) => {
+    for (const key of DESTINATION_KEYS[dest] ?? []) out.add(key)
+  }
+  for (let route = 1; route <= MATRIX_ROUTES; route++) {
+    const dest = patch.get(`modmatrix${route}modtarget`)
+    if (!dest) continue
+    const src = patch.get(`modmatrix${route}modsource`)
+    if (src > 0 && wanted.has(`matrix:${src}`)) addDest(dest)
+  }
+  for (let macro = 1; macro <= MACROS; macro++) {
+    if (!wanted.has(`macro:${macro}`)) continue
+    for (let slot = 1; slot <= MACRO_SLOTS; slot++) {
+      const dest = patch.get(`macro${macro}target${slot}`)
+      if (dest) addDest(dest)
+    }
+  }
+  // Built-in Filter Env 1 / LFO 1 / Keytrack amounts (not mod-matrix routes).
+  for (const f of [1, 2]) {
+    const envOn = wanted.has('matrix:1') && patch.get(`filter${f}env1amount`) !== CENTER_DEPTH
+    const lfoOn = wanted.has('matrix:6') && patch.get(`filter${f}lfo1amount`) !== CENTER_DEPTH
+    const keyOn = wanted.has('matrix:18') && patch.get(`filter${f}keytrack`) !== CENTER_DEPTH
+    if (envOn || lfoOn || keyOn) out.add(`filter${f}cutoff`)
+  }
+  return out
+}
+
+/** Source tokens that currently modulate a destination param key. */
+export function sourceTokensForDestination(patch: Patch, key: string): Set<string> {
+  const out = new Set<string>()
+  for (const m of modulations(patch).get(key) ?? []) {
+    if (m.kind === 'matrix') {
+      const src = patch.get(`modmatrix${m.route}modsource`)
+      if (src > 0) out.add(`matrix:${src}`)
+    } else {
+      out.add(`macro:${m.macro}`)
+    }
+  }
+  const filterCutoff = /^filter([12])cutoff$/.exec(key)
+  if (filterCutoff) {
+    const f = filterCutoff[1]
+    if (patch.get(`filter${f}env1amount`) !== CENTER_DEPTH) out.add('matrix:1')
+    if (patch.get(`filter${f}lfo1amount`) !== CENTER_DEPTH) out.add('matrix:6')
+    if (patch.get(`filter${f}keytrack`) !== CENTER_DEPTH) out.add('matrix:18')
+  }
   return out
 }
 
