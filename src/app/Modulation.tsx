@@ -1,10 +1,70 @@
 // Which params are modulated, shown on their controls, and a context menu to add modulation.
 import { useEffect, useMemo, useRef, type PointerEventHandler } from 'react'
-import { formatValue } from '../params/display'
+import { centerValue, formatValue } from '../params/display'
 import { param, type Patch } from '../params/patch'
 import { MACROS, MACRO_SLOTS, destinationOf, freeMacroSlot, freeRoute, modulationDepthKey, modulations, type Modulation } from '../ui/modDestinations'
 import { useEditor, useGesture } from './store'
 import { getUiScale, uiViewport } from './uiScale'
+
+/** Built-in (non-matrix, non-macro) modulation depth params per destination key. */
+export const BUILTIN_MOD_SOURCES: Record<string, { key: string; label: string }[]> = {
+  filter1cutoff: [
+    { key: 'filter1env1amount', label: 'Env 1' },
+    { key: 'filter1lfo1amount', label: 'LFO 1' },
+    { key: 'filter1velenv', label: 'Vel Env' },
+    { key: 'filter1keytrack', label: 'Keytrack' },
+  ],
+  filter2cutoff: [
+    { key: 'filter2env1amount', label: 'Env 1' },
+    { key: 'filter2lfo1amount', label: 'LFO 1' },
+    { key: 'filter2velenv', label: 'Vel Env' },
+    { key: 'filter2keytrack', label: 'Keytrack' },
+  ],
+  amplevel: [
+    { key: 'amplfo2amount', label: 'LFO 2' },
+    { key: 'ampvelenv', label: 'Vel Env' },
+  ],
+}
+export const BUILTIN_MOD_KEYS = new Set(Object.keys(BUILTIN_MOD_SOURCES))
+
+export interface BuiltinMod {
+  key: string
+  label: string
+  value: number
+  center: number
+  valueLabel: string
+}
+
+/** Active built-in modulations on `paramKey` (those whose amount is non-zero). */
+export function activeBuiltinMods(paramKey: string, patch: Patch | null | undefined): BuiltinMod[] {
+  if (!patch) return []
+  const list = BUILTIN_MOD_SOURCES[paramKey]
+  if (!list) return []
+  const out: BuiltinMod[] = []
+  for (const b of list) {
+    const d = param(b.key)
+    const center = Math.round((d.min + d.max) * 0.5)
+    const value = patch.get(b.key)
+    if (value !== center) {
+      out.push({ key: b.key, label: b.label, value, center, valueLabel: formatValue(d, value) })
+    }
+  }
+  return out
+}
+
+/** Pixels of drag that a bipolar control's zero holds on to (subtle detent around 0). */
+export const SNAP_PX = 2
+
+/** Apply a bipolar snap-to-zero detent around `center`, matching the Overview dials. */
+export function snapToCenter(start: number, px: number, perPx: number, center: number, snapPx = SNAP_PX): number {
+  let next = Math.round(start + px * perPx)
+  if (snapPx <= 0) return next
+  const fromZero = px - (center - start) / perPx
+  if (Math.abs(fromZero) <= snapPx) next = center
+  else if (Math.sign(fromZero) !== Math.sign(start - center))
+    next = Math.round(center + (fromZero - Math.sign(fromZero) * snapPx) * perPx)
+  return next
+}
 
 /** Recomputed once per change of the patch, shared by every control on screen. */
 export function useModulations(): Map<string, Modulation[]> {
@@ -141,7 +201,9 @@ function DraggableDepthRow({
             beginGesture()
           }
           const sens = (d.max / 160) * (e.shiftKey ? 0.15 : 1)
-          set(depthKey, Math.max(d.min, Math.min(d.max, Math.round(d.start + px * sens))))
+          const ctr = centerValue(param(depthKey))
+          const next = ctr !== undefined && !e.shiftKey ? snapToCenter(d.start, px, sens, ctr) : Math.round(d.start + px * sens)
+          set(depthKey, Math.max(d.min, Math.min(d.max, next)))
         }}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
@@ -203,9 +265,29 @@ export function ModulationTooltip({
 }) {
   const mods = useModulations().get(paramKey)
   const patch = useEditor((s) => s.sync?.patch)
+  const revision = useEditor((s) => s.sync?.revision)
   const reveal = useEditor((s) => s.revealModulation)
   const clearModulation = useEditor((s) => s.clearModulation)
-  if (!mods?.length || !patch) return null
+  const set = useEditor((s) => s.set)
+  // Remember which built-in rows were visible while this card stays open so dragging a
+  // built-in depth across/onto 0 never makes the row or card vanish mid-drag.
+  const latchedBuiltins = useRef<Set<string>>(new Set())
+  const builtins = useMemo(() => {
+    if (!patch) return []
+    const active = activeBuiltinMods(paramKey, patch)
+    for (const b of active) latchedBuiltins.current.add(b.key)
+    const list = BUILTIN_MOD_SOURCES[paramKey] ?? []
+    const out: BuiltinMod[] = []
+    for (const b of list) {
+      if (!latchedBuiltins.current.has(b.key)) continue
+      const d = param(b.key)
+      const center = Math.round((d.min + d.max) * 0.5)
+      const value = patch.get(b.key)
+      out.push({ key: b.key, label: b.label, value, center, valueLabel: formatValue(d, value) })
+    }
+    return out
+  }, [paramKey, patch, revision])
+  if ((!mods?.length && !builtins.length) || !patch) return null
   return (
     <div
       className={`mod-tip mod-tip--${placement}`}
@@ -217,7 +299,7 @@ export function ModulationTooltip({
       onPointerDown={(e) => e.stopPropagation()}
     >
       <p className="mod-tip__title">Modulated by</p>
-      {mods.map((m) => {
+      {mods?.map((m) => {
         const label = modulationLabel(m)
         const desc = describe(m, patch)
         return (
@@ -238,6 +320,23 @@ export function ModulationTooltip({
           </DraggableDepthRow>
         )
       })}
+      {builtins.map((b) => (
+        <DraggableDepthRow
+          key={b.key}
+          depthKey={b.key}
+          ariaLabel={`${b.label}: ${b.valueLabel}. Drag to change amount.`}
+          onActivate={() => onSelect?.()}
+          onDragEnd={onRowDragEnd}
+          onClose={() => {
+            latchedBuiltins.current.delete(b.key)
+            set(b.key, b.center)
+          }}
+          closeLabel={`Reset ${b.label} amount to 0`}
+        >
+          <span className="param-menu__pill param-menu__pill--builtin">{b.label}</span>
+          <span className="mod-tip__desc">depth {b.valueLabel}</span>
+        </DraggableDepthRow>
+      ))}
     </div>
   )
 }

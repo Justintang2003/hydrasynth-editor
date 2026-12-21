@@ -18,6 +18,7 @@ type Timer = ReturnType<typeof setTimeout>
 let state: ModHoverState = { source: null, destination: null }
 let pendingSource: { tokens: string; timer: Timer } | null = null
 let pendingDestination: { key: string; timer: Timer } | null = null
+let pulseSource: { tokens: string; timer: Timer } | null = null
 const listeners = new Set<() => void>()
 const emit = () => {
   for (const l of listeners) l()
@@ -36,6 +37,11 @@ function cancelPendingSource() {
   clearTimeout(pendingSource.timer)
   pendingSource = null
 }
+function cancelPulseSource() {
+  if (!pulseSource) return
+  clearTimeout(pulseSource.timer)
+  pulseSource = null
+}
 function cancelPendingDestination() {
   if (!pendingDestination) return
   clearTimeout(pendingDestination.timer)
@@ -44,6 +50,7 @@ function cancelPendingDestination() {
 
 export function setModHoverSource(tokens: string) {
   cancelPendingSource()
+  cancelPulseSource()
   if (state.source === tokens) return
   pendingSource = {
     tokens,
@@ -55,8 +62,27 @@ export function setModHoverSource(tokens: string) {
     }, MOD_HOVER_DELAY_MS),
   }
 }
+/** Immediately highlight a source (e.g. when a hardware Macro knob is turned) and clear after `holdMs` of inactivity. */
+export function pulseModHoverSource(tokens: string, holdMs = 1500) {
+  cancelPendingSource()
+  cancelPulseSource()
+  if (state.source !== tokens) {
+    state = { ...state, source: tokens }
+    emit()
+  }
+  pulseSource = {
+    tokens,
+    timer: setTimeout(() => {
+      pulseSource = null
+      if (state.source !== tokens) return
+      state = { ...state, source: null }
+      emit()
+    }, holdMs),
+  }
+}
 export function clearModHoverSource(tokens: string) {
   if (pendingSource?.tokens === tokens) cancelPendingSource()
+  if (pulseSource?.tokens === tokens) cancelPulseSource()
   if (state.source !== tokens) return
   state = { ...state, source: null }
   emit()
@@ -87,6 +113,7 @@ export function clearModHoverDestination(key: string) {
 }
 export function clearModHover() {
   cancelPendingSource()
+  cancelPulseSource()
   cancelPendingDestination()
   if (!state.source && !state.destination) return
   state = { source: null, destination: null }

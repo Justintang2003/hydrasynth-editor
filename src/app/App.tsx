@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { Dashboard } from './Dashboard'
+import { ALL_PATCHING_CATEGORIES, type PatchingCategory, type PatchingFilter } from './PatchCablesOverlay'
 import { ModMatrixView } from './ModMatrixView'
 import { MacroAssignView } from './MacroAssignView'
 import './dashboard.css'
@@ -319,6 +320,47 @@ export function App() {
     ? ({ zoom: fit.scale, width: fit.width, minHeight: fit.height } as CSSProperties)
     : undefined
   const [view, setView] = useState<'overview' | 'modmatrix' | 'macros' | 'detail'>('overview')
+  const [showPatching, setShowPatching] = useState(false)
+  const [patchingFilter, setPatchingFilter] = useState<PatchingFilter>(() => new Set(ALL_PATCHING_CATEGORIES))
+  const [patchingMenuOpen, setPatchingMenuOpen] = useState(false)
+  const patchingWrapRef = useRef<HTMLDivElement>(null)
+
+  const allPatchingSelected = ALL_PATCHING_CATEGORIES.every((cat) => patchingFilter.has(cat))
+  const togglePatchingCategory = (cat: PatchingCategory) => {
+    setPatchingFilter((prev) => {
+      const next = new Set(prev)
+      if (next.has(cat)) next.delete(cat)
+      else next.add(cat)
+      return next
+    })
+    setShowPatching(true)
+  }
+  const patchingButtonLabel = (() => {
+    if (!showPatching) return 'Show Patching'
+    if (allPatchingSelected) return 'Hide Patching'
+    if (patchingFilter.size === 0) return 'Hide Patching · None'
+    const names = ALL_PATCHING_CATEGORIES.filter((cat) => patchingFilter.has(cat)).map((cat) =>
+      cat === 'modulation' ? 'Mod' : cat === 'macros' ? 'Macros' : 'Expr',
+    )
+    return `Hide Patching · ${names.join('+')}`
+  })()
+
+  useEffect(() => {
+    if (!patchingMenuOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (patchingWrapRef.current?.contains(e.target as Node)) return
+      setPatchingMenuOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPatchingMenuOpen(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [patchingMenuOpen])
   const reveal = useEditor((s) => s.reveal)
   const undoLabel = useEditor((s) => s.sync?.undoLabel ?? null)
   const redoLabel = useEditor((s) => s.sync?.redoLabel ?? null)
@@ -401,13 +443,74 @@ export function App() {
             </span>
           )}
           <MidiPort />
-          {hasPatch && view === 'overview' && <ModButton />}
+          {hasPatch && view === 'overview' && (
+            <>
+              <div className="patching-wrap" ref={patchingWrapRef}>
+                <button
+                  type="button"
+                  className={`patching-btn${showPatching ? ' is-on' : ''}`}
+                  aria-pressed={showPatching}
+                  title="Left-click: toggle patch cables. Right-click: multi-select Modulation / Macros / Expression / All"
+                  onClick={() => setShowPatching((v) => !v)}
+                  onContextMenu={(e) => {
+                    e.preventDefault()
+                    setPatchingMenuOpen((v) => !v)
+                  }}
+                >
+                  {patchingButtonLabel}
+                </button>
+                {patchingMenuOpen && (
+                  <div className="patching-menu" role="menu" aria-label="Patch cable filter">
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={allPatchingSelected}
+                      className={`patching-menu__item${allPatchingSelected ? ' is-active' : ''}`}
+                      onClick={() => {
+                        setPatchingFilter(new Set(ALL_PATCHING_CATEGORIES))
+                        setShowPatching(true)
+                        setPatchingMenuOpen(false)
+                      }}
+                    >
+                      <span className="patching-menu__dot" style={{ background: '#cfd3dc' }} />
+                      <span>All</span>
+                      {allPatchingSelected && <span className="patching-menu__check">✓</span>}
+                    </button>
+                    {(
+                      [
+                        { id: 'modulation', label: 'Modulation', color: '#4fd8ff' },
+                        { id: 'macros', label: 'Macros', color: '#c86bff' },
+                        { id: 'expression', label: 'Expression', color: '#f18c2e' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = patchingFilter.has(opt.id)
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={active}
+                          className={`patching-menu__item${active ? ' is-active' : ''}`}
+                          onClick={() => togglePatchingCategory(opt.id)}
+                        >
+                          <span className="patching-menu__dot" style={{ background: opt.color }} />
+                          <span>{opt.label}</span>
+                          {active && <span className="patching-menu__check">✓</span>}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+              <ModButton />
+            </>
+          )}
         </div>
       </div>
       {hasPatch && view === 'overview' ? (
         <div className="panel panel--overview">
           <PatchHeading />
-          <Dashboard onDetail={openDetail} />
+          <Dashboard onDetail={openDetail} showPatching={showPatching} patchingFilter={patchingFilter} />
         </div>
       ) : hasPatch && view === 'macros' ? (
         <div className="panel panel--overview">

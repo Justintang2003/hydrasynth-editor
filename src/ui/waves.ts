@@ -34,8 +34,9 @@ export function wavelist(patch: Patch, osc: number): WavelistEntry[] {
 }
 
 /** Index into `wavelist` nearest the WaveScan position (0..1024 = positions 1.0 .. 8.0). */
-export function scanPosition(patch: Patch, osc: number, length: number): number {
-  return Math.min((patch.get(`osc${osc}wavscan`) / 1024) * 7, Math.max(0, length - 1))
+export function scanPosition(patch: Patch, osc: number, length: number, rawValue?: number): number {
+  const value = Math.max(0, Math.min(1024, rawValue ?? patch.get(`osc${osc}wavscan`)))
+  return Math.min((value / 1024) * 7, Math.max(0, length - 1))
 }
 
 /**
@@ -43,10 +44,14 @@ export function scanPosition(patch: Patch, osc: number, length: number): number 
  * far towards the next (0..1). The picture crossfades by `towards`; each entry's share of the
  * sound is shown on its position.
  */
-export function morphAt(patch: Patch, osc: number): { from: WavelistEntry; to?: WavelistEntry; towards: number } | null {
+export function morphAt(
+  patch: Patch,
+  osc: number,
+  scanValue?: number,
+): { from: WavelistEntry; to?: WavelistEntry; towards: number } | null {
   const list = wavelist(patch, osc)
   if (!list.length) return null
-  const at = scanPosition(patch, osc, list.length)
+  const at = scanPosition(patch, osc, list.length, scanValue)
   const i = Math.floor(at)
   return { from: list[i], to: list[i + 1], towards: list[i + 1] ? at - i : 0 }
 }

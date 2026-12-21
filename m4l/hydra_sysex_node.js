@@ -71,6 +71,57 @@ function saveMetaCacheFromApp(data) {
         writeMetaCacheNow();
     }, 800);
 }
+
+/**
+ * Persistent Expressive Sources customization (global custom CC library + per-patch visible
+ * sources). Kept outside the device folder so reloading or reinstalling Hydrasynth_Editor
+ * (which binds a new localhost port and resets WebView localStorage) does not wipe it.
+ */
+const EXPR_PREFS_FILE = path.join(
+    os.homedir(), "Library", "Application Support", "Hydrasynth Editor", "expressive-sources.json"
+);
+let exprPrefsDisk = null;
+let exprPrefsLastSaved = "";
+let exprPrefsWriteTimer = null;
+
+function getExprPrefsData() {
+    if (exprPrefsDisk !== null) return exprPrefsDisk;
+    exprPrefsDisk = { v: 1, savedCcs: [], byPatch: {} };
+    try {
+        const raw = fs.readFileSync(EXPR_PREFS_FILE, "utf8");
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.v === 1 && Array.isArray(parsed.savedCcs) && parsed.byPatch && typeof parsed.byPatch === "object") {
+            exprPrefsDisk = parsed;
+            exprPrefsLastSaved = raw;
+        }
+    } catch (_) { /* no prefs file yet */ }
+    return exprPrefsDisk;
+}
+
+function writeExprPrefsNow() {
+    if (!exprPrefsDisk) return;
+    const text = JSON.stringify(exprPrefsDisk);
+    if (text === exprPrefsLastSaved) return;
+    try {
+        fs.mkdirSync(path.dirname(EXPR_PREFS_FILE), { recursive: true });
+        const tmp = EXPR_PREFS_FILE + ".tmp";
+        fs.writeFileSync(tmp, text, "utf8");
+        fs.renameSync(tmp, EXPR_PREFS_FILE);
+        exprPrefsLastSaved = text;
+    } catch (err) {
+        maxApi.post(`[expr_prefs] write failed: ${err && err.message ? err.message : err}`);
+    }
+}
+
+function saveExprPrefsFromApp(data) {
+    if (!data || typeof data !== "object" || data.v !== 1 || !Array.isArray(data.savedCcs) || !data.byPatch || typeof data.byPatch !== "object") return;
+    exprPrefsDisk = data;
+    if (exprPrefsWriteTimer) return;
+    exprPrefsWriteTimer = setTimeout(() => {
+        exprPrefsWriteTimer = null;
+        writeExprPrefsNow();
+    }, 300);
+}
 /** Hydrasynth patch categories (patch byte 8; CHOICE_TABLES[3] in the editor). */
 const PATCH_CATEGORY_NAMES = [
     "Ambient", "Arp", "Bass", "BassLead", "Brass", "Chord", "Drum", "E-piano", "FX",
@@ -394,6 +445,10 @@ function handleWsUpgrade(req, socket) {
                         wsSendText(socket, JSON.stringify({ type: "meta_cache", data: getMetaCacheData() }));
                     } else if (msg.type === "meta_cache_save") {
                         saveMetaCacheFromApp(msg.data);
+                    } else if (msg.type === "expr_prefs_req") {
+                        wsSendText(socket, JSON.stringify({ type: "expr_prefs", data: getExprPrefsData() }));
+                    } else if (msg.type === "expr_prefs_save") {
+                        saveExprPrefsFromApp(msg.data);
                     } else if (msg.type === "strip_confirm") {
                         // The strip asked to open a slot while the open patch has unsaved edits:
                         // ask the strip to confirm (it shows an in-strip discard prompt).

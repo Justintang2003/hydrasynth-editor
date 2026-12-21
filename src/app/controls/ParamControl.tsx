@@ -4,7 +4,7 @@ import { defaultValue } from '../../params/defaults'
 import { param } from '../../params/patch'
 import type { ParamDef } from '../../params/types'
 import { getLiveDelta, subscribeLiveMod } from '../liveMod'
-import { MacroTargetTooltip, ModulationTooltip, isDepthDragActive, modulationLabel, useMacroTargets, useModulations } from '../Modulation'
+import { BUILTIN_MOD_KEYS, MacroTargetTooltip, ModulationTooltip, activeBuiltinMods, isDepthDragActive, modulationLabel, snapToCenter, useMacroTargets, useModulations } from '../Modulation'
 import { useEditor, useGesture } from '../store'
 import { isModArmed } from '../modDrag'
 import { MOD_HOVER_DELAY_MS, clearModHoverDestination, setModHoverDestination } from '../modHover'
@@ -44,13 +44,16 @@ type TipPlacement = 'above' | 'below'
  *  click a row, which jumps to that route / macro assignment. */
 function ParamShell({ paramKey, children }: { paramKey: string; children: React.ReactNode }) {
   const openMenu = useEditor((s) => s.openMenu)
+  const patch = useEditor((s) => s.sync?.patch)
+  const revision = useEditor((s) => s.sync?.revision)
   const mods = useModulations().get(paramKey)
+  const builtins = activeBuiltinMods(paramKey, revision === undefined ? null : patch)
   const macroMatch = /^macro(\d+)panelvalue$/.exec(paramKey)
   const macroNum = macroMatch ? Number(macroMatch[1]) : null
   const macroTargets = useMacroTargets(macroNum)
-  // Macro knobs always offer their target/depth card; other controls only when modulated.
-  const hasTip = macroNum !== null || (mods?.length ?? 0) > 0
-  const rowCount = macroNum !== null ? Math.max(1, macroTargets.length) : (mods?.length ?? 0)
+  // Macro knobs always offer their target/depth card; other controls when modulated (incl. built-in).
+  const hasTip = macroNum !== null || (mods?.length ?? 0) > 0 || builtins.length > 0
+  const rowCount = macroNum !== null ? Math.max(1, macroTargets.length) : (mods?.length ?? 0) + builtins.length
   const shellRef = useRef<HTMLDivElement>(null)
   const openTimer = useRef<number | null>(null)
   const closeTimer = useRef<number | null>(null)
@@ -114,7 +117,7 @@ function ParamShell({ paramKey, children }: { paramKey: string; children: React.
     [],
   )
   useEffect(() => {
-    if (hasTip) return
+    if (hasTip || isDepthDragActive()) return
     clearOpen()
     clearClose()
     setTip(null)
@@ -299,13 +302,10 @@ const Caption = ({ label, hide }: { label: string; hide?: boolean }) => (
 )
 
 const SWEEP = 270
-/** Pixels of drag that a bipolar dial's zero holds on to. */
-const SNAP_PX = 8
 const START = -135
 /** Dials with no possible live modulation don't subscribe to the 30 Hz engine. */
 const noopSubscribe = () => () => {}
 const zeroSnapshot = () => 0
-const BUILTIN_MOD_KEYS = new Set(['filter1cutoff', 'filter2cutoff'])
 
 function arcPath(from: number, to: number, r: number) {
   const pt = (deg: number) => {
@@ -375,7 +375,7 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
   // collect several routes/assignments on the same destination; its corner dot drags all of
   // them together by the same depth delta (preserving their relative depths).
   type LayerEntry = { key: string; val: number; min: number; max: number; center: number; norm: number; def: ParamDef; m: Modulation }
-  type Layer = { entries: LayerEntry[]; key: string; val: number; max: number; center: number; norm: number; tip: string }
+  type Layer = { entries: LayerEntry[]; key: string; val: number; max: number; center: number; norm: number; posNorm: number; negNorm: number; tip: string }
   const layerOf = (kind: 'matrix' | 'macro'): Layer | null => {
     const group = mods?.filter((x) => x.kind === kind) ?? []
     if (!group.length || !patch) return null
@@ -388,6 +388,9 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
       return { key, val, min: d.min, max: d.max, center: Math.round(ctr), norm, def: d, m }
     })
     const first = entries[0]
+    const posNorm = Math.min(1, entries.reduce((s, e) => s + Math.max(0, e.norm), 0))
+    const negNorm = Math.max(-1, entries.reduce((s, e) => s + Math.min(0, e.norm), 0))
+    const netNorm = Math.max(-1, Math.min(1, entries.reduce((s, e) => s + e.norm, 0)))
     const tag = modulationLabel(first.m)
     const count = entries.length
     const tip =
@@ -402,12 +405,17 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
       val: first.val,
       max: first.max,
       center: first.center,
-      norm: first.norm,
+      norm: netNorm,
+      posNorm,
+      negNorm,
       tip,
     }
   }
   const matrixL = layerOf('matrix')
   const macroL = layerOf('macro')
+  const activeBuiltins = activeBuiltinMods(def.key, patch)
+  const hasBuiltin = activeBuiltins.length > 0
+  const builtinTip = activeBuiltins.map((b) => `${b.label}: ${b.valueLabel}`).join(', ')
   const modInfo = matrixL ?? macroL
   const clampA = (a: number) => Math.max(START, Math.min(START + SWEEP, a))
   // White ring = base + summed live modulation; coloured outer arcs = full motion range of each layer.
@@ -462,10 +470,28 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
       <Caption label={label} hide={hideLabel} />
       <div className="control__widget">
         <div className="dial__wrap">
-          {(macroL || matrixL) && (
+          {(macroL || matrixL || hasBuiltin) && (
             <div className={`dial__mod-rings ${macroL && matrixL ? '' : 'dial__mod-rings--single'}`}>
-              {macroL && <div className={`dial__mod-ring dial__mod-ring--macro ${macroL.norm < 0 ? 'is-neg' : ''}`} {...ringProps(macroL)} />}
-              {matrixL && <div className={`dial__mod-ring dial__mod-ring--matrix ${matrixL.norm < 0 ? 'is-neg' : ''}`} {...ringProps(matrixL)} />}
+              {macroL && (
+                <div
+                  className={`dial__mod-ring dial__mod-ring--macro ${macroL.norm < 0 ? 'is-neg' : ''} ${hasBuiltin ? 'has-builtin' : ''}`}
+                  {...ringProps(macroL)}
+                  title={hasBuiltin ? `${macroL.tip}\nBuilt-in: ${builtinTip}` : macroL.tip}
+                />
+              )}
+              {matrixL && (
+                <div
+                  className={`dial__mod-ring dial__mod-ring--matrix ${matrixL.norm < 0 ? 'is-neg' : ''} ${hasBuiltin ? 'has-builtin' : ''}`}
+                  {...ringProps(matrixL)}
+                  title={hasBuiltin ? `${matrixL.tip}\nBuilt-in: ${builtinTip}` : matrixL.tip}
+                />
+              )}
+              {!macroL && !matrixL && hasBuiltin && (
+                <div
+                  className="dial__mod-ring dial__mod-ring--builtin"
+                  title={`Built-in modulation: ${builtinTip}`}
+                />
+              )}
             </div>
           )}
           <svg
@@ -491,12 +517,7 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
               const px = (drag.current.y - e.clientY) / getUiScale()
               const perPx = (range / 200) * (e.shiftKey ? 0.1 : 1)
               let next = Math.round(drag.current.start + px * perPx)
-              if (center !== undefined) {
-                const fromZero = px - (center - drag.current.start) / perPx
-                if (Math.abs(fromZero) <= SNAP_PX) next = center
-                else if (Math.sign(fromZero) !== Math.sign(drag.current.start - center))
-                  next = Math.round(center + (fromZero - Math.sign(fromZero) * SNAP_PX) * perPx)
-              }
+              if (center !== undefined && !e.shiftKey) next = snapToCenter(drag.current.start, px, perPx, center)
               onChange(Math.max(def.min, Math.min(def.max, next)))
             }}
             onPointerUp={() => {
@@ -527,11 +548,17 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
           >
             <path d={arcPath(START, START + SWEEP, 19)} className="dial__track" />
             {inRange && <path d={arcPath(Math.min(zeroAt, liveAt), Math.max(zeroAt, liveAt) + 0.01, 19)} className="dial__fill" />}
-            {matrixL && Math.abs(matrixL.norm) > 0.004 && (
-              <path d={arcPath(Math.min(at, clampA(at + matrixL.norm * SWEEP)), Math.max(at, clampA(at + matrixL.norm * SWEEP)), 21.7)} className={`dial__mod-arc dial__mod-arc--matrix ${matrixL.norm < 0 ? 'is-neg' : ''}`} />
+            {matrixL && matrixL.posNorm > 0.004 && (
+              <path d={arcPath(at, clampA(at + matrixL.posNorm * SWEEP), 21.7)} className="dial__mod-arc dial__mod-arc--matrix" />
             )}
-            {macroL && Math.abs(macroL.norm) > 0.004 && (
-              <path d={arcPath(Math.min(at, clampA(at + macroL.norm * SWEEP)), Math.max(at, clampA(at + macroL.norm * SWEEP)), 23.6)} className={`dial__mod-arc dial__mod-arc--macro ${macroL.norm < 0 ? 'is-neg' : ''}`} />
+            {matrixL && matrixL.negNorm < -0.004 && (
+              <path d={arcPath(clampA(at + matrixL.negNorm * SWEEP), at, 21.7)} className="dial__mod-arc dial__mod-arc--matrix is-neg" />
+            )}
+            {macroL && macroL.posNorm > 0.004 && (
+              <path d={arcPath(at, clampA(at + macroL.posNorm * SWEEP), 23.6)} className="dial__mod-arc dial__mod-arc--macro" />
+            )}
+            {macroL && macroL.negNorm < -0.004 && (
+              <path d={arcPath(clampA(at + macroL.negNorm * SWEEP), at, 23.6)} className="dial__mod-arc dial__mod-arc--macro is-neg" />
             )}
             <circle cx="24" cy="24" r="13" className="dial__cap" />
             <line

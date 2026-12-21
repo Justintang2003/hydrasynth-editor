@@ -176,7 +176,20 @@ function EnvelopeGraph({ patch, env }: { patch: Patch; env: number }) {
 function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
   const svgRef = useRef<SVGSVGElement>(null)
   const { w, h } = useSvgSize(svgRef)
-  const shape = lfoShape(patch, lfo)
+  const mods = useModulations()
+  const p = `lfo${lfo}`
+  const sync = patch.get(`${p}bpmsync`) !== 0
+  const rateKey = `${p}ratesync${sync ? 'on' : 'off'}`
+  const delayKey = `${p}delaysync${sync ? 'on' : 'off'}`
+  const fadeKey = `${p}fadeinsync${sync ? 'on' : 'off'}`
+  const curveKeys = [rateKey, delayKey, fadeKey, `${p}level`, `${p}phase`, `${p}wave`, `${p}smooth`, `${p}steps`]
+  const liveKeys = curveKeys.filter((k) => (mods.get(k)?.length ?? 0) > 0)
+  useSyncExternalStore(
+    liveKeys.length ? subscribeLiveMod : noopSubscribe,
+    liveKeys.length ? () => liveKeys.map((k) => getLiveDelta(k)).join('|') : zeroSnapshot,
+  )
+  const valueOf = (key: string) => liveParamValue(key, patch.get(key))
+  const shape = lfoShape(patch, lfo, valueOf)
   // Drawn in real pixels of the box it is given, like the envelope: the Overview's small
   // cards get tighter padding and lighter strokes so the curve keeps as much of the box as
   // it can, while the Module Detail page keeps the roomier display look.
@@ -238,7 +251,15 @@ function OscWave({ patch, osc }: { patch: Patch; osc: number }) {
 
 /** WaveScan: what the position plays, the two waves around it crossfaded by how far it is between them. */
 function Morph({ patch, osc }: { patch: Patch; osc: number }) {
-  const m = morphAt(patch, osc)
+  const mods = useModulations()
+  const scanKey = `osc${osc}wavscan`
+  const hasLive = (mods.get(scanKey)?.length ?? 0) > 0
+  const delta = useSyncExternalStore(
+    hasLive ? subscribeLiveMod : noopSubscribe,
+    hasLive ? () => getLiveDelta(scanKey) : () => 0,
+  )
+  const scanValue = liveParamValue(scanKey, patch.get(scanKey), delta)
+  const m = morphAt(patch, osc, scanValue)
   const recorded = useWaveCycles()
   const label = m ? `WaveScan between wave ${m.from.slot}${m.to ? ` and ${m.to.slot}` : ''}` : 'WaveScan'
   // With the recordings: the mixed cycle, as a scope shows it. Until then: the two pictures crossfaded.

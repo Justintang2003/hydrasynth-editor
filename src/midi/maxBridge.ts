@@ -69,6 +69,9 @@ const liveMidiListeners = new Set<(msg: LiveMidiMsg) => void>()
 const metaCacheListeners = new Set<(data: unknown) => void>()
 let pendingMetaCache: PatchMetaCacheWire | null = null
 let metaCacheTimer: number | null = null
+const exprPrefsListeners = new Set<(data: unknown) => void>()
+let pendingExprPrefs: unknown = null
+let exprPrefsTimer: number | null = null
 let boundOpen = false
 
 function ensureSocket(): WebSocket | null {
@@ -105,6 +108,8 @@ function ensureSocket(): WebSocket | null {
         }
       } else if (msg.type === 'meta_cache') {
         for (const l of metaCacheListeners) l(msg.data)
+      } else if (msg.type === 'expr_prefs') {
+        for (const l of exprPrefsListeners) l(msg.data)
       }
     } catch {
       // ignore malformed frames
@@ -120,6 +125,8 @@ function ensureSocket(): WebSocket | null {
     boundOpen = true
     if (metaCacheListeners.size > 0) sendMetaCacheRequest(sock)
     if (pendingMetaCache) flushMetaCache(sock)
+    if (exprPrefsListeners.size > 0) sendExprPrefsRequest(sock)
+    if (pendingExprPrefs) flushExprPrefs(sock)
   }
   ws = sock
   return sock
@@ -163,6 +170,46 @@ export function sendPatchMetaCache(data: PatchMetaCacheWire) {
     const s = ensureSocket()
     if (s) flushMetaCache(s)
   }, 250)
+}
+
+function sendExprPrefsRequest(sock: WebSocket) {
+  const send = () => {
+    try { sock.send(JSON.stringify({ type: 'expr_prefs_req' })) } catch { /* ignore */ }
+  }
+  if (sock.readyState === WebSocket.OPEN) send()
+  else sock.addEventListener('open', send, { once: true })
+}
+
+function flushExprPrefs(sock: WebSocket) {
+  if (!pendingExprPrefs || !sock || sock.readyState !== WebSocket.OPEN) return
+  const data = pendingExprPrefs
+  pendingExprPrefs = null
+  if (exprPrefsTimer !== null) {
+    window.clearTimeout(exprPrefsTimer)
+    exprPrefsTimer = null
+  }
+  try { sock.send(JSON.stringify({ type: 'expr_prefs_save', data })) } catch { /* ignore */ }
+}
+
+/** Receives the Node bridge's persistent Expressive Sources prefs (global CC library + per-patch layout). */
+export function onExpressivePrefs(listener: (data: unknown) => void): () => void {
+  const sock = ensureSocket()
+  exprPrefsListeners.add(listener)
+  if (sock && sock.readyState === WebSocket.OPEN) sendExprPrefsRequest(sock)
+  return () => exprPrefsListeners.delete(listener)
+}
+
+/** Saves Expressive Sources prefs through the Node bridge to disk (throttled). */
+export function sendExpressivePrefs(data: unknown) {
+  const sock = ensureSocket()
+  if (!sock) return
+  pendingExprPrefs = data
+  if (exprPrefsTimer !== null) return
+  exprPrefsTimer = window.setTimeout(() => {
+    exprPrefsTimer = null
+    const s = ensureSocket()
+    if (s) flushExprPrefs(s)
+  }, 150)
 }
 
 export function onStripCommand(listener: (msg: StripCommand) => void): () => void {

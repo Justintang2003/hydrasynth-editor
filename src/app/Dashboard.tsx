@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ParamControl } from './controls/ParamControl'
 import { ModuleDisplay } from './ModuleDisplay'
 import { useEditor } from './store'
@@ -9,6 +9,8 @@ import { getLiveSourceValue, subscribeLiveMod } from './liveMod'
 import { ScopeCard } from './ScopeCard'
 import { choicesOf } from '../params/display'
 import { PARAM_BY_KEY, param, type Patch } from '../params/patch'
+import { isMaxJweb, onExpressivePrefs, sendExpressivePrefs } from '../midi/maxBridge'
+import { ALL_PATCHING_CATEGORIES, PatchCablesOverlay, type PatchingFilter } from './PatchCablesOverlay'
 
 function usePatch(): Patch | null {
   useEditor((s) => s.sync?.revision)
@@ -279,13 +281,160 @@ export const EXPRESSIVE_SOURCES: ExpressiveSource[] = [
   { id: 34, short: 'Voice Mod+', hint: 'Voice Mod+ – the “+” variant of the Voice Mod source' },
 ]
 
+const EXPR_PREFS_MAP_KEY = 'hydrasynth.expressiveSourcesByPatch.v1'
+const EXPR_SAVED_CCS_KEY = 'hydrasynth.expressiveSavedCcs.v1'
+const DEFAULT_EXPR_IDS = EXPRESSIVE_SOURCES.map((s) => s.id)
+const CC_SOURCE_BASE = 35
+
+type CustomCcSource = { cc: number; label: string }
+type ExpressivePrefs = {
+  visibleIds: number[]
+  customCcs: CustomCcSource[]
+}
+
+function sanitizeCustomCcList(raw: unknown): CustomCcSource[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<number>()
+  const out: CustomCcSource[] = []
+  for (const item of raw) {
+    if (!item || typeof (item as { cc?: unknown }).cc !== 'number') continue
+    const cc = Math.round((item as { cc: number }).cc)
+    if (cc < 0 || cc > 127 || seen.has(cc)) continue
+    seen.add(cc)
+    const rawLabel = (item as { label?: unknown }).label
+    const label = typeof rawLabel === 'string' ? rawLabel.trim().slice(0, 16) : ''
+    out.push({ cc, label })
+  }
+  return out
+}
+
+function defaultExprPrefs(): ExpressivePrefs {
+  return { visibleIds: [...DEFAULT_EXPR_IDS], customCcs: [] }
+}
+
+function isDefaultExprPrefs(prefs: ExpressivePrefs): boolean {
+  return (
+    prefs.customCcs.length === 0 &&
+    prefs.visibleIds.length === DEFAULT_EXPR_IDS.length &&
+    DEFAULT_EXPR_IDS.every((id) => prefs.visibleIds.includes(id))
+  )
+}
+
+function sanitizeExprPrefs(raw: Partial<ExpressivePrefs> | null | undefined): ExpressivePrefs {
+  if (!raw || !Array.isArray(raw.visibleIds)) return defaultExprPrefs()
+  const allowed = new Set(DEFAULT_EXPR_IDS)
+  const visibleIds = [...new Set(raw.visibleIds.filter((id): id is number => typeof id === 'number' && allowed.has(id)))]
+  const customCcs = sanitizeCustomCcList(raw.customCcs)
+  return { visibleIds, customCcs }
+}
+
+function loadExprPrefsMap(): Record<string, ExpressivePrefs> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(EXPR_PREFS_MAP_KEY) ?? 'null') as Record<string, Partial<ExpressivePrefs>> | null
+    if (!raw || typeof raw !== 'object') return {}
+    const out: Record<string, ExpressivePrefs> = {}
+    for (const [k, v] of Object.entries(raw)) out[k] = sanitizeExprPrefs(v)
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function loadSavedCcs(): CustomCcSource[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(EXPR_SAVED_CCS_KEY) ?? 'null')
+    const saved = sanitizeCustomCcList(raw)
+    const seen = new Set(saved.map((c) => c.cc))
+    // Migrate any custom CCs already stored in per-patch prefs into the global library.
+    const map = loadExprPrefsMap()
+    let migrated = false
+    for (const prefs of Object.values(map)) {
+      for (const c of prefs.customCcs) {
+        if (!seen.has(c.cc)) {
+          seen.add(c.cc)
+          saved.push(c)
+          migrated = true
+        }
+      }
+    }
+    if (migrated) saveSavedCcs(saved)
+    return saved
+  } catch {
+    return []
+  }
+}
+
+function saveSavedCcs(list: CustomCcSource[]): void {
+  try {
+    localStorage.setItem(EXPR_SAVED_CCS_KEY, JSON.stringify(list))
+  } catch {
+    // ignore quota / private-mode storage errors
+  }
+}
+
+function loadExprPrefs(patchKey: string): ExpressivePrefs {
+  const map = loadExprPrefsMap()
+  return map[patchKey] ?? defaultExprPrefs()
+}
+
+function saveExprPrefs(patchKey: string, prefs: ExpressivePrefs): void {
+  try {
+    const map = loadExprPrefsMap()
+    if (isDefaultExprPrefs(prefs)) delete map[patchKey]
+    else map[patchKey] = prefs
+    localStorage.setItem(EXPR_PREFS_MAP_KEY, JSON.stringify(map))
+    if (isMaxJweb()) sendExpressivePrefs({ v: 1, savedCcs: loadSavedCcs(), byPatch: map })
+  } catch {
+    // ignore quota / private-mode storage errors
+  }
+}
+
+function pushExprPrefsToDisk(savedCcs: CustomCcSource[], byPatch: Record<string, ExpressivePrefs>): void {
+  if (isMaxJweb()) sendExpressivePrefs({ v: 1, savedCcs, byPatch })
+}
+
 function expressiveSource(def: ExpressiveSource): DragSource {
   return { kind: 'matrix', id: def.id, label: MOD_SOURCE_NAMES.get(def.id) ?? def.short }
 }
 
+/** Scale grid columns, rows, font size, dot size, and padding when fewer chips are shown. */
+function exprGridStyle(count: number): React.CSSProperties {
+  let cols = 4
+  let font = '9.5px'
+  let dot = '4px'
+  let gap = '2px 3px'
+  let pad = '0 3px'
+  if (count <= 1) {
+    cols = 1; font = '16px'; dot = '8px'; gap = '4px'; pad = '0 10px'
+  } else if (count === 2) {
+    cols = 2; font = '13.5px'; dot = '7px'; gap = '4px 6px'; pad = '0 8px'
+  } else if (count <= 4) {
+    cols = 2; font = '12.5px'; dot = '6px'; gap = '4px 5px'; pad = '0 7px'
+  } else if (count <= 6) {
+    cols = 2; font = '11.5px'; dot = '5.5px'; gap = '3px 5px'; pad = '0 6px'
+  } else if (count <= 9) {
+    cols = 3; font = '11px'; dot = '5px'; gap = '3px 4px'; pad = '0 5px'
+  } else if (count <= 12) {
+    cols = 3; font = '10.5px'; dot = '4.5px'; gap = '3px 4px'; pad = '0 4px'
+  } else if (count <= 16) {
+    cols = 4; font = '10px'; dot = '4.5px'; gap = '2.5px 3.5px'; pad = '0 3.5px'
+  } else if (count > 20) {
+    cols = count > 24 ? 5 : 4; font = '9px'; dot = '3.5px'; gap = '2px 2.5px'; pad = '0 2.5px'
+  }
+  const rows = Math.max(1, Math.ceil(Math.max(1, count) / cols))
+  return {
+    '--expr-cols': String(cols),
+    '--expr-rows': String(rows),
+    '--expr-font': font,
+    '--expr-dot': dot,
+    '--expr-gap': gap,
+    '--expr-pad': pad,
+  } as React.CSSProperties
+}
+
 /** Live activity dot per chip: how strongly the source is currently moving (0…1). Values are
  *  painted straight onto the chips at 20 Hz, so the live MIDI traffic never re-renders React. */
-function useLiveDots(ref: React.RefObject<HTMLDivElement | null>) {
+function useLiveDots(ref: React.RefObject<HTMLDivElement | null>, key?: string | number) {
   useEffect(() => {
     const stopLive = subscribeLiveMod(() => {})
     const paint = () => {
@@ -295,9 +444,9 @@ function useLiveDots(ref: React.RefObject<HTMLDivElement | null>) {
         const raw = getLiveSourceValue(Number(chip.dataset.source))
         const v = Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : 0
         const level = Math.round(Math.abs(v) * 20) / 20
-        const key = `${level}${v < 0 ? '-' : '+'}`
-        if (chip.dataset.liveKey === key) return
-        chip.dataset.liveKey = key
+        const liveKey = `${level}${v < 0 ? '-' : '+'}`
+        if (chip.dataset.liveKey === liveKey) return
+        chip.dataset.liveKey = liveKey
         chip.dataset.sign = v < 0 ? 'neg' : 'pos'
         chip.style.setProperty('--lv', String(level))
       })
@@ -308,53 +457,415 @@ function useLiveDots(ref: React.RefObject<HTMLDivElement | null>) {
       window.clearInterval(timer)
       stopLive()
     }
-  }, [ref])
+  }, [ref, key])
 }
 
-/** Bottom-bar card of expressive modulation sources (matrix sources 16–34). A plain press on a
- *  chip starts a modulation drag at once (no ⌘ / Mod button needed): drop it on a knob to create
- *  the route, or tap the chip and then click a knob. Enter / Space on a focused chip starts the
- *  same click-a-target mode from the keyboard. */
+function ExpressiveSourcesDialog({
+  open,
+  prefs,
+  savedCcs,
+  onChange,
+  onSaveCc,
+  onDeleteSavedCc,
+  onClose,
+}: {
+  open: boolean
+  prefs: ExpressivePrefs
+  savedCcs: CustomCcSource[]
+  onChange: (updater: ExpressivePrefs | ((prev: ExpressivePrefs) => ExpressivePrefs)) => void
+  onSaveCc: (entry: CustomCcSource) => void
+  onDeleteSavedCc: (cc: number) => void
+  onClose: () => void
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const [ccInput, setCcInput] = useState('')
+  const [ccLabel, setCcLabel] = useState('')
+  const [ccError, setCcError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const d = dialogRef.current
+    if (!d) return
+    if (open && !d.open) d.showModal()
+    else if (!open && d.open) d.close()
+  }, [open])
+
+  const visibleSet = new Set(prefs.visibleIds)
+  const activeCcSet = new Set(prefs.customCcs.map((c) => c.cc))
+
+  const toggleBuiltin = (id: number) => {
+    onChange((prev) => {
+      const set = new Set(prev.visibleIds)
+      const nextIds = set.has(id)
+        ? prev.visibleIds.filter((x) => x !== id)
+        : DEFAULT_EXPR_IDS.filter((x) => x === id || set.has(x))
+      return { ...prev, visibleIds: nextIds }
+    })
+  }
+
+  const toggleSavedCc = (item: CustomCcSource) => {
+    onChange((prev) => {
+      const exists = prev.customCcs.some((c) => c.cc === item.cc)
+      if (exists) {
+        return { ...prev, customCcs: prev.customCcs.filter((c) => c.cc !== item.cc) }
+      }
+      return { ...prev, customCcs: [...prev.customCcs, item] }
+    })
+  }
+
+  const addCustomCc = () => {
+    const trimmed = ccInput.trim()
+    if (!/^\d+$/.test(trimmed)) {
+      setCcError('Enter a CC number from 0 to 127')
+      return
+    }
+    const cc = Number(trimmed)
+    if (cc < 0 || cc > 127) {
+      setCcError('CC number must be between 0 and 127')
+      return
+    }
+    const label = ccLabel.trim().slice(0, 16)
+    const existing = savedCcs.find((c) => c.cc === cc)
+    const entry: CustomCcSource = { cc, label: label || existing?.label || '' }
+    setCcError(null)
+    onSaveCc(entry)
+    onChange((prev) => {
+      const rest = prev.customCcs.filter((c) => c.cc !== cc)
+      return { ...prev, customCcs: [...rest, entry] }
+    })
+    setCcInput('')
+    setCcLabel('')
+  }
+
+  const removeSavedCc = (cc: number) => {
+    onDeleteSavedCc(cc)
+    onChange((prev) => ({ ...prev, customCcs: prev.customCcs.filter((c) => c.cc !== cc) }))
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="write-dialog expr-dialog"
+      aria-labelledby="expr-dialog-title"
+      onCancel={(e) => {
+        e.preventDefault()
+        onClose()
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div className="expr-dialog__head">
+        <h2 id="expr-dialog-title">Customize Expressive Sources</h2>
+        <span className="expr-dialog__count">{prefs.visibleIds.length + prefs.customCcs.length} shown</span>
+      </div>
+      <p className="expr-dialog__sub">
+        Saved per patch (defaults to all 19 sources). Fewer buttons automatically grow larger.
+      </p>
+
+      <div className="expr-dialog__section">
+        <div className="expr-dialog__section-head">
+          <span>Built-in Sources</span>
+          <div className="expr-dialog__quick">
+            <button type="button" onClick={() => onChange({ ...prefs, visibleIds: [...DEFAULT_EXPR_IDS] })}>
+              All
+            </button>
+            <button type="button" onClick={() => onChange({ ...prefs, visibleIds: [] })}>
+              None
+            </button>
+            <button type="button" onClick={() => onChange(defaultExprPrefs())}>
+              Reset
+            </button>
+          </div>
+        </div>
+        <div className="expr-dialog__grid">
+          {EXPRESSIVE_SOURCES.map((def) => {
+            const on = visibleSet.has(def.id)
+            return (
+              <button
+                key={def.id}
+                type="button"
+                className={`expr-dialog__toggle${on ? ' is-on' : ''}`}
+                aria-pressed={on}
+                title={def.hint}
+                onClick={() => toggleBuiltin(def.id)}
+              >
+                <span className="expr-dialog__check" aria-hidden="true">{on ? '✓' : ''}</span>
+                <span>{def.short}</span>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      <div className="expr-dialog__section">
+        <div className="expr-dialog__section-head">
+          <span>Custom MIDI CC (0–127)</span>
+        </div>
+        <form
+          className="expr-dialog__cc-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            addCustomCc()
+          }}
+        >
+          <input
+            type="number"
+            min={0}
+            max={127}
+            step={1}
+            placeholder="CC #"
+            value={ccInput}
+            aria-label="MIDI CC number (0 to 127)"
+            onChange={(e) => {
+              setCcInput(e.target.value)
+              if (ccError) setCcError(null)
+            }}
+          />
+          <input
+            type="text"
+            maxLength={16}
+            placeholder="Label (optional)"
+            value={ccLabel}
+            aria-label="Optional short label for this CC"
+            onChange={(e) => setCcLabel(e.target.value)}
+          />
+          <button type="submit">Add CC</button>
+        </form>
+        {ccError && <div className="expr-dialog__error">{ccError}</div>}
+        {savedCcs.length > 0 ? (
+          <div className="expr-dialog__cc-list" role="group" aria-label="Saved custom CCs">
+            {savedCcs.map((item) => {
+              const on = activeCcSet.has(item.cc)
+              const text = item.label ? `${item.label} (CC ${item.cc})` : `CC ${item.cc}`
+              return (
+                <div key={item.cc} className={`expr-dialog__cc-chip${on ? ' is-on' : ''}`}>
+                  <button
+                    type="button"
+                    className="expr-dialog__cc-toggle"
+                    aria-pressed={on}
+                    title={on ? `Hide ${text} on this patch` : `Show ${text} on this patch`}
+                    onClick={() => toggleSavedCc(item)}
+                  >
+                    <span className="expr-dialog__check" aria-hidden="true">{on ? '✓' : ''}</span>
+                    <span>{text}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="expr-dialog__cc-del"
+                    aria-label={`Delete saved CC ${item.cc}`}
+                    title={`Delete CC ${item.cc} from saved library`}
+                    onClick={() => removeSavedCc(item.cc)}
+                  >
+                    ×
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        ) : (
+          <div className="expr-dialog__empty-cc">No custom CCs saved yet. Added CCs stay here for every patch.</div>
+        )}
+      </div>
+
+      <div className="write-dialog__actions">
+        <button type="button" className="expr-dialog__done" onClick={onClose}>
+          Done
+        </button>
+      </div>
+    </dialog>
+  )
+}
+
+/** Bottom-bar card of expressive modulation sources (matrix sources 16–34 + custom CCs). A plain
+ *  press on a chip starts a modulation drag at once (no ⌘ / Mod button needed): drop it on a knob
+ *  to create the route, or tap the chip and then click a knob. Enter / Space on a focused chip
+ *  starts the same click-a-target mode from the keyboard. */
 function ExpressiveSourcesCard() {
   const gridRef = useRef<HTMLDivElement | null>(null)
-  useLiveDots(gridRef)
+  const patchOrigin = useEditor((s) => s.sync?.origin ?? s.lastSlot)
+  const patchName = useEditor((s) => {
+    void s.sync?.revision
+    return s.sync?.patch?.name ?? ''
+  })
+  const patchKey = patchOrigin
+    ? `slot:${patchOrigin.bank}:${patchOrigin.patch}`
+    : patchName.trim()
+      ? `name:${patchName.trim()}`
+      : 'default'
+
+  const [prefs, setPrefs] = useState<ExpressivePrefs>(() => loadExprPrefs(patchKey))
+  const [savedCcs, setSavedCcs] = useState<CustomCcSource[]>(loadSavedCcs)
+  const [editing, setEditing] = useState(false)
+  const patchKeyRef = useRef(patchKey)
+  patchKeyRef.current = patchKey
+
+  // Sync from the Node bridge's on-disk copy (~/Library/Application Support/Hydrasynth Editor/expressive-sources.json)
+  // so reloading/reinstalling the Max device (new random localhost port) never loses saved CCs or per-patch layouts.
+  useEffect(() => {
+    if (!isMaxJweb()) return
+    return onExpressivePrefs((raw) => {
+      if (!raw || typeof raw !== 'object') return
+      const data = raw as { v?: unknown; savedCcs?: unknown; byPatch?: unknown }
+      if (data.v !== 1) return
+      const diskSaved = sanitizeCustomCcList(data.savedCcs)
+      const diskMap: Record<string, ExpressivePrefs> = {}
+      if (data.byPatch && typeof data.byPatch === 'object') {
+        for (const [k, v] of Object.entries(data.byPatch as Record<string, Partial<ExpressivePrefs>>)) {
+          diskMap[k] = sanitizeExprPrefs(v)
+        }
+      }
+      // Mirror into localStorage and update React state.
+      try {
+        localStorage.setItem(EXPR_SAVED_CCS_KEY, JSON.stringify(diskSaved))
+        localStorage.setItem(EXPR_PREFS_MAP_KEY, JSON.stringify(diskMap))
+      } catch { /* ignore */ }
+      setSavedCcs(diskSaved)
+      setPrefs(diskMap[patchKeyRef.current] ?? defaultExprPrefs())
+    })
+  }, [])
+
+  useEffect(() => {
+    setPrefs(loadExprPrefs(patchKey))
+  }, [patchKey])
+
+  const updatePrefs = (updater: ExpressivePrefs | ((prev: ExpressivePrefs) => ExpressivePrefs)) => {
+    setPrefs((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      saveExprPrefs(patchKey, next)
+      return next
+    })
+  }
+
+  const saveCcToLibrary = (entry: CustomCcSource) => {
+    setSavedCcs((prev) => {
+      const idx = prev.findIndex((c) => c.cc === entry.cc)
+      const next = idx >= 0
+        ? prev.map((c, i) => (i === idx ? entry : c))
+        : [...prev, entry]
+      saveSavedCcs(next)
+      pushExprPrefsToDisk(next, loadExprPrefsMap())
+      return next
+    })
+  }
+
+  const deleteCcFromLibrary = (cc: number) => {
+    const nextSaved = savedCcs.filter((c) => c.cc !== cc)
+    saveSavedCcs(nextSaved)
+    setSavedCcs(nextSaved)
+    let map = loadExprPrefsMap()
+    try {
+      let changed = false
+      for (const [k, v] of Object.entries(map)) {
+        const filtered = v.customCcs.filter((c) => c.cc !== cc)
+        if (filtered.length !== v.customCcs.length) {
+          const updated = { ...v, customCcs: filtered }
+          if (isDefaultExprPrefs(updated)) delete map[k]
+          else map[k] = updated
+          changed = true
+        }
+      }
+      if (changed) localStorage.setItem(EXPR_PREFS_MAP_KEY, JSON.stringify(map))
+    } catch {
+      // ignore storage errors
+    }
+    pushExprPrefsToDisk(nextSaved, map)
+  }
+
+  const visibleSources = useMemo<ExpressiveSource[]>(() => {
+    const visibleSet = new Set(prefs.visibleIds)
+    const builtins = EXPRESSIVE_SOURCES.filter((def) => visibleSet.has(def.id))
+    const custom: ExpressiveSource[] = prefs.customCcs.map((c) => ({
+      id: CC_SOURCE_BASE + c.cc,
+      short: c.label || `CC ${c.cc}`,
+      hint: `Custom MIDI CC ${c.cc} modulation source`,
+    }))
+    return [...builtins, ...custom]
+  }, [prefs])
+
+  useLiveDots(gridRef, visibleSources.map((s) => s.id).join(','))
+
   return (
     <div className="dash-card dash-expr-card">
-      <CardHead title="EXPRESSIVE SOURCES" right={<span className="expr-mod-hint">drag onto a knob</span>} />
-      <div className="mod-src-chips" ref={gridRef} role="group" aria-label="Expressive modulation sources">
-        {EXPRESSIVE_SOURCES.map((def) => {
-          const source = expressiveSource(def)
-          const how = 'Drag onto a knob to modulate it, or click here and then click a knob'
-          return (
+      <CardHead
+        title="EXPRESSIVE SOURCES"
+        right={
+          <div className="expr-head-right">
             <button
-              key={def.id}
               type="button"
-              className="mod-src-chip"
-              data-source={def.id}
-              data-mod-source={`matrix:${def.id}`}
-              title={`${source.label} — ${def.hint}. ${how}.`}
-              aria-label={`${source.label} modulation source: ${def.hint}. ${how}.`}
-              onPointerEnter={() => setModHoverSource(`matrix:${def.id}`)}
-              onPointerLeave={() => clearModHoverSource(`matrix:${def.id}`)}
-              onPointerDown={(e) => {
-                startModDragDirect(e, source)
-              }}
-              onClick={(e) => {
-                // Keyboard activation (Enter / Space) has no pointer press: go straight to picking.
-                if (e.detail === 0) startModPick(source, e.currentTarget)
-              }}
+              className="expr-edit-btn"
+              title="Customize visible expressive sources and add custom MIDI CCs"
+              aria-label="Edit expressive sources"
+              onClick={() => setEditing(true)}
             >
-              <span className="mod-src-chip__dot" aria-hidden="true" />
-              <span className="mod-src-chip__label">{def.short}</span>
+              Edit
             </button>
-          )
-        })}
-      </div>
+          </div>
+        }
+      />
+      {visibleSources.length > 0 ? (
+        <div
+          className="mod-src-chips"
+          ref={gridRef}
+          role="group"
+          aria-label="Expressive modulation sources"
+          style={exprGridStyle(visibleSources.length)}
+        >
+          {visibleSources.map((def) => {
+            const source = expressiveSource(def)
+            const how = 'Drag onto a knob to modulate it, or click here and then click a knob'
+            return (
+              <button
+                key={def.id}
+                type="button"
+                className="mod-src-chip"
+                data-source={def.id}
+                data-mod-source={`matrix:${def.id}`}
+                title={`${source.label} — ${def.hint}. ${how}.`}
+                aria-label={`${source.label} modulation source: ${def.hint}. ${how}.`}
+                onPointerEnter={() => setModHoverSource(`matrix:${def.id}`)}
+                onPointerLeave={() => clearModHoverSource(`matrix:${def.id}`)}
+                onPointerDown={(e) => {
+                  startModDragDirect(e, source)
+                }}
+                onClick={(e) => {
+                  // Keyboard activation (Enter / Space) has no pointer press: go straight to picking.
+                  if (e.detail === 0) startModPick(source, e.currentTarget)
+                }}
+              >
+                <span className="mod-src-chip__dot" aria-hidden="true" />
+                <span className="mod-src-chip__label">{def.short}</span>
+              </button>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="expr-empty" ref={gridRef}>
+          <span>No sources selected.</span>
+          <button type="button" onClick={() => setEditing(true)}>Edit</button>
+        </div>
+      )}
+      <ExpressiveSourcesDialog
+        open={editing}
+        prefs={prefs}
+        savedCcs={savedCcs}
+        onChange={updatePrefs}
+        onSaveCc={saveCcToLibrary}
+        onDeleteSavedCc={deleteCcFromLibrary}
+        onClose={() => setEditing(false)}
+      />
     </div>
   )
 }
 
-export function Dashboard({ onDetail }: { onDetail: (moduleId: string) => void }) {
+export function Dashboard({
+  onDetail,
+  showPatching = false,
+  patchingFilter = new Set(ALL_PATCHING_CATEGORIES),
+}: {
+  onDetail: (moduleId: string) => void
+  showPatching?: boolean
+  patchingFilter?: PatchingFilter
+}) {
   const patch = usePatch()
   const revision = useEditor((s) => s.sync?.revision)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -600,6 +1111,9 @@ export function Dashboard({ onDetail }: { onDetail: (moduleId: string) => void }
 
         <ScopeCard />
       </div>
+      {showPatching && (
+        <PatchCablesOverlay rootRef={rootRef} patch={patch} revision={revision} hover={hover} filter={patchingFilter} />
+      )}
     </div>
   )
 }

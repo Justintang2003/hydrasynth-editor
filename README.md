@@ -32,8 +32,10 @@ panel](docs/screenshots/overview.png)](https://justintang2003.github.io/hydrasyn
 - A built-in **live modulation simulation** estimates the effective list of modulators
   (mod matrix routes, macro assignments, envelopes, LFOs, velocity, aftertouch, key/pitch/mod
   wheel, expression, keytrack, etc.) from the open patch and incoming MIDI.
-- Knobs show the modulated value with a white outer ring and coloured range arcs; the Filter 1/2
-  response graph, envelopes, LFOs and oscillator diagrams follow the knobs live.
+- Knobs show the modulated value with a white outer ring and coloured range arcs (summing all
+  entries per layer so positive, negative and zero-first routes render accurately); the Filter 1/2
+  response graph, envelopes, LFOs and oscillator diagrams (including OSC 1/2 WaveScan morphs)
+  follow the live modulated parameter values.
 - **Mod Matrix** and **Macro Assign** views with responsive grids and draggable depth cells, plus
   placeholder rows/columns and right-click replace/delete/clear actions in the Mod Matrix grid.
 
@@ -41,16 +43,36 @@ panel](docs/screenshots/overview.png)](https://justintang2003.github.io/hydrasyn
 - **Modulation editing tools on the Overview**:
   - ⌘-drag (or the **Mod** button / touch-friendly **Expressive Sources** chips) from ENV, LFO,
     Macro or expressive-source controls onto any destination.
+  - Turning a **Macro knob on the hardware** highlights its linked destinations on the Overview
+    (clears automatically after 1.5 s of inactivity).
   - Hover a modulated knob's (or Mod Matrix cell's) small dot(s) to **immediately** show its
     modulation sources/depths card and highlight all related sources; hovering a source still
     highlights its destinations after a 550 ms dwell.
-  - In the hover card, hold and drag a row to change its depth (Shift = fine), click a row to jump
-    to its route/assignment, or click the **×** at the right to remove that modulation as one undo
-    step.
-  - Dragging the small dots at the top-left corner of a modulated knob (or Mod Matrix cell)
-    adjusts the depth of **all** macro assignments (violet dot, on top) or matrix routes (cyan
-    dot, below it when both are present) on that destination together; double-clicking a dot zeroes
-    the whole group.
+  - In the hover card, hold and drag a row to change its depth (gentle snap-to-zero, disabled
+    while holding **Shift**; dragging a built-in depth across zero keeps the card open), click a
+    row to jump to its route/assignment, or click the **×** at the right to remove that
+    modulation as one undo step.
+  - The top-left dot stack shows **macro** (violet), **matrix** (cyan) and **built-in**
+    (white ring, or a white centre dot inside a violet/cyan ring when combined) modulations;
+    built-in entries also appear in the hover card. Dragging a macro/matrix dot adjusts the whole
+    group together; double-clicking zeroes it.
+- **Show Patching overlay** (easter egg):
+  - Click **Show Patching** beside **Mod** on the Overview toolbar to draw animated dashed patch
+    cables connecting sources and destinations. Brightness, width, glow and flow speed scale with
+    `|depth|` and pulse with live modulation; hovering a source or destination focuses its cables.
+  - Right-click **Show Patching** for a multi-select filter menu (**All**, **Modulation**,
+    **Macros**, **Expression**). The three categories are mutually exclusive: **Modulation**
+    includes internal matrix routes and hard-wired white lines, **Macros** shows macro
+    assignments, and **Expression** shows routes originating from the Expressive Sources panel.
+    Only clicking **All** closes the menu automatically.
+- **Customisable Expressive Sources**:
+  - Click **Edit** on the **EXPRESSIVE SOURCES** card to choose which built-in sources are shown
+    per patch (all 19 shown by default) and to add/manage custom MIDI CC sources in a global
+    library shared across patches (including Init). Fewer visible chips automatically enlarge.
+  - Preferences and custom CCs persist on disk via the Max bridge
+    (`~/Library/Application Support/Hydrasynth Editor/expressive-sources.json`) so they survive
+    device updates and random local HTTP ports.
+  - Fixed Pitch Wheel indicator decoding when Max `[midiparse]` sends 7-bit pitch bend values.
 
   ![Hovering Filter 1 Cutoff shows its modulation sources with depth and remove buttons; the related source controls light up on the Overview](docs/screenshots/modulation-hover.png)
 
@@ -182,9 +204,9 @@ binaries are executable (`chmod +x hydra_sysex_bridge hydra_patch_menu`).
    Hydrasynth's audio return/input track) to feed the live oscilloscope in the editor.
 
 > [!NOTE]
-> The CoreMIDI and native menu helpers are macOS-only. Category metadata is cached at
-> `~/Library/Application Support/Hydrasynth Editor/patch-meta-cache.json` so it persists across
-> device updates.
+> The CoreMIDI and native menu helpers are macOS-only. Category metadata and Expressive Sources
+> preferences are cached at `~/Library/Application Support/Hydrasynth Editor/`
+> (`patch-meta-cache.json` and `expressive-sources.json`) so they persist across device updates.
 
 ## A patch from a recording
 

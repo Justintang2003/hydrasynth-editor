@@ -109,11 +109,15 @@ function hash(n: number): number {
   return (s - Math.floor(s)) * 2 - 1
 }
 
+/** Optional value accessor so callers can pass live-modulated parameter values instead of raw patch values. */
+export type ParamValueFn = (key: string) => number
+
 /** One value (-1..1) of LFO `lfo`'s wave at cycle position c (any real; 1 = one cycle). */
-export function lfoAt(patch: Patch, lfo: number, c: number): number {
+export function lfoAt(patch: Patch, lfo: number, c: number, valueOf?: ParamValueFn): number {
+  const get = valueOf ?? ((k: string) => patch.get(k))
   const p = `lfo${lfo}`
-  const wave = patch.get(`${p}wave`)
-  const phase = c + patch.get(`${p}phase`) / 360
+  const wave = Math.round(get(`${p}wave`))
+  const phase = c + get(`${p}phase`) / 360
   const u = phase - Math.floor(phase)
   switch (wave) {
     case SINE:
@@ -141,12 +145,12 @@ export function lfoAt(patch: Patch, lfo: number, c: number): number {
       return hash(i) * (1 - s) + hash(i + 1) * s
     }
     case STEP: {
-      const count = Math.max(2, Math.min(64, patch.get(`${p}steps`)))
-      const at = (i: number) => (patch.get(`${p}step${(((i % count) + count) % count) + 1}`) - 512) / 512
+      const count = Math.max(2, Math.min(64, Math.round(get(`${p}steps`))))
+      const at = (i: number) => (get(`${p}step${(((i % count) + count) % count) + 1}`) - 512) / 512
       const pos = u * count
       const i = Math.floor(pos)
       // Smooth (0..127) glides from one step into the next over that share of the step.
-      const glide = patch.get(`${p}smooth`) / 127
+      const glide = Math.max(0, Math.min(1, get(`${p}smooth`) / 127))
       const f = pos - i
       if (glide <= 0 || f < 1 - glide) return at(i)
       const g = (f - (1 - glide)) / glide
@@ -158,7 +162,10 @@ export function lfoAt(patch: Patch, lfo: number, c: number): number {
 }
 
 /** The LFO's level as 0..1 of full depth (lfoNlevel 0..1024). */
-export const lfoLevel = (patch: Patch, lfo: number) => Math.min(1, patch.get(`lfo${lfo}level`) / 1024)
+export const lfoLevel = (patch: Patch, lfo: number, valueOf?: ParamValueFn) => {
+  const get = valueOf ?? ((k: string) => patch.get(k))
+  return Math.max(0, Math.min(1, get(`lfo${lfo}level`) / 1024))
+}
 
 /** Seconds the LFO picture spans when its Rate fits in it: 2 s at the 120 BPM drawing tempo. */
 export const LFO_WINDOW = 2
@@ -187,11 +194,13 @@ function lfoRateDivisionSeconds(text: string): number {
 }
 
 /** The LFO's rate in Hz, from whichever of its free (Hz) or BPM-synced Rate params is active. */
-export function lfoRateHz(patch: Patch, lfo: number): number {
+export function lfoRateHz(patch: Patch, lfo: number, valueOf?: ParamValueFn): number {
+  const get = valueOf ?? ((k: string) => patch.get(k))
   const p = `lfo${lfo}`
-  const sync = patch.get(`${p}bpmsync`) !== 0
+  const sync = get(`${p}bpmsync`) !== 0
   const key = `${p}ratesync${sync ? 'on' : 'off'}`
-  const text = formatValue(param(key), patch.get(key)).trim()
+  const def = param(key)
+  const text = formatValue(def, Math.max(def.min, Math.min(def.max, Math.round(get(key))))).trim()
   if (sync) {
     const sec = lfoRateDivisionSeconds(text)
     if (sec > 0) return 1 / sec
@@ -203,18 +212,22 @@ export function lfoRateHz(patch: Patch, lfo: number): number {
 }
 
 /** Seconds before the wave starts (the LFO's Delay), from the active free or synced param. */
-export function lfoDelaySeconds(patch: Patch, lfo: number): number {
+export function lfoDelaySeconds(patch: Patch, lfo: number, valueOf?: ParamValueFn): number {
+  const get = valueOf ?? ((k: string) => patch.get(k))
   const p = `lfo${lfo}`
-  const key = `${p}delaysync${patch.get(`${p}bpmsync`) ? 'on' : 'off'}`
-  return displayedSeconds(formatValue(param(key), patch.get(key)))
+  const key = `${p}delaysync${get(`${p}bpmsync`) ? 'on' : 'off'}`
+  const def = param(key)
+  return displayedSeconds(formatValue(def, Math.max(def.min, Math.min(def.max, Math.round(get(key))))))
 }
 
 /** Seconds the LFO takes to fade in (its Fade In), from the active free or synced param. */
-export function lfoFadeSeconds(patch: Patch, lfo: number): number {
+export function lfoFadeSeconds(patch: Patch, lfo: number, valueOf?: ParamValueFn): number {
+  const get = valueOf ?? ((k: string) => patch.get(k))
   const p = `lfo${lfo}`
-  const sync = patch.get(`${p}bpmsync`) !== 0
+  const sync = get(`${p}bpmsync`) !== 0
   const key = `${p}fadeinsync${sync ? 'on' : 'off'}`
-  const text = formatValue(param(key), patch.get(key)).trim()
+  const def = param(key)
+  const text = formatValue(def, Math.max(def.min, Math.min(def.max, Math.round(get(key))))).trim()
   // Un-synced Fade In is shown as whole milliseconds without a unit ("5943" = 5.943 s).
   if (!sync && /^[\d.]+$/.test(text)) return Number(text) / 1000
   return displayedSeconds(text)
@@ -244,24 +257,25 @@ export interface LfoShape {
  * One-Shot draws a single cycle, then holds the value it ended on. Trig Sync only decides
  * when the LFO re-triggers, which a still picture cannot show.
  */
-export function lfoShape(patch: Patch, lfo: number): LfoShape {
+export function lfoShape(patch: Patch, lfo: number, valueOf?: ParamValueFn): LfoShape {
+  const get = valueOf ?? ((k: string) => patch.get(k))
   const p = `lfo${lfo}`
-  const hz = lfoRateHz(patch, lfo)
+  const hz = lfoRateHz(patch, lfo, get)
   const period = 1 / hz
-  const delay = lfoDelaySeconds(patch, lfo)
-  const fade = lfoFadeSeconds(patch, lfo)
-  const level = lfoLevel(patch, lfo)
+  const delay = lfoDelaySeconds(patch, lfo, get)
+  const fade = lfoFadeSeconds(patch, lfo, get)
+  const level = lfoLevel(patch, lfo, get)
   // One-Shot On plays one cycle and stops; Step (the one-shot option for the Step wave) is
   // drawn the same way, as a single cycle.
-  const oneShot = patch.get(`${p}oneshot`) !== 0
+  const oneShot = Math.round(get(`${p}oneshot`)) !== 0
   const window = oneShot
     ? delay + fade + 2 * period
     : Math.max(LFO_WINDOW, period, delay + fade + period)
   const active = window - delay
   const cycles = oneShot ? 1 : Math.min(active * hz, LFO_MAX_CYCLES)
 
-  const wave = patch.get(`${p}wave`)
-  const steps = wave === STEP ? Math.max(2, Math.min(64, patch.get(`${p}steps`))) : 0
+  const wave = Math.round(get(`${p}wave`))
+  const steps = wave === STEP ? Math.max(2, Math.min(64, Math.round(get(`${p}steps`)))) : 0
   const perCycle = Math.max(64, steps * 2)
   const N = Math.min(1024, Math.max(120, Math.ceil(cycles * perCycle)))
 
@@ -274,7 +288,7 @@ export function lfoShape(patch: Patch, lfo: number): LfoShape {
     // One-Shot runs its cycle in real time and then holds the value it ended on; otherwise
     // past the cycle cap the drawn cycles are squeezed into the window rather than dropped.
     const c = oneShot ? Math.min((t - delay) * hz, 1 - 1e-6) : ((t - delay) / active) * cycles
-    return 0.5 + 0.5 * level * envelope(t) * lfoAt(patch, lfo, c)
+    return 0.5 + 0.5 * level * envelope(t) * lfoAt(patch, lfo, c, get)
   }
 
   const points: Point[] = []

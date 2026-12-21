@@ -3,6 +3,7 @@ import { noteOff, noteOn, sleep } from '../midi/channel'
 import { findHydrasynth, requestWebMidi, webMidiTransport } from '../midi/transport'
 import { isMaxJweb, maxBridgeTransport, onMaxBridgeStatus, onPatchMetaCache, requestMaxBridgeStatus, sendPatchMetaCache } from '../midi/maxBridge'
 import { portDisplayName } from '../midi/portName'
+import { pulseModHoverSource } from './modHover'
 import { initPatchBytes } from '../params/initPatch'
 import { Patch } from '../params/patch'
 import { decodeMessage } from '../sysex/codec'
@@ -427,7 +428,14 @@ export const useEditor = create<EditorState>((set, get) => ({
           })
         }
       })
-      patchSync = new PatchSync({ session, channel: get().channel })
+      patchSync = new PatchSync({
+        session,
+        channel: get().channel,
+        onSynthParam: (key) => {
+          const m = /^macro([1-8])panelvalue$/.exec(key)
+          if (m) pulseModHoverSource(`macro:${m[1]}`)
+        },
+      })
       patchSync.subscribe((s) => set({ sync: s }))
       if (previous) patchSync.adopt(previous)
       if (editedOffline) void patchSync.audition().catch(() => undefined)
@@ -476,7 +484,14 @@ export const useEditor = create<EditorState>((set, get) => ({
           sync: sync && { ...sync, busy: null, pendingFullSend: false, undoLabel: null, redoLabel: null },
         })
       }
-      patchSync = new PatchSync({ session, channel: get().channel })
+      patchSync = new PatchSync({
+        session,
+        channel: get().channel,
+        onSynthParam: (key) => {
+          const m = /^macro([1-8])panelvalue$/.exec(key)
+          if (m) pulseModHoverSource(`macro:${m[1]}`)
+        },
+      })
       patchSync.subscribe((s) => set({ sync: s }))
       if (previous) patchSync.adopt(previous)
       // Edits made while the port was gone never reached the synth: send it the whole patch.

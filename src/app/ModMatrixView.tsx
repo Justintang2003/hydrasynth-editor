@@ -4,7 +4,7 @@ import { param } from '../params/patch'
 import { useEditor, useGesture } from './store'
 import { ParamControl } from './controls/ParamControl'
 import { CategoryPicker } from './CategoryPicker'
-import { ModulationTooltip, isDepthDragActive, modulationLabel, useModulations } from './Modulation'
+import { ModulationTooltip, isDepthDragActive, modulationLabel, snapToCenter, useModulations } from './Modulation'
 import { getLiveDelta, subscribeLiveMod } from './liveMod'
 import { getUiScale, toUiPoint, toUiRect, uiViewport } from './uiScale'
 
@@ -270,7 +270,10 @@ function MatrixCell({
       if (!modDrag.current) return
       const sens = (modDrag.current.max / 160) * (e.shiftKey ? 0.15 : 1)
       const px = (modDrag.current.y - e.clientY) / getUiScale()
-      set(modDrag.current.key, Math.max(0, Math.min(modDrag.current.max, Math.round(modDrag.current.start + px * sens))))
+      const next = e.shiftKey
+        ? Math.round(modDrag.current.start + px * sens)
+        : snapToCenter(modDrag.current.start, px, sens, Math.round(modDrag.current.max * 0.5))
+      set(modDrag.current.key, Math.max(0, Math.min(modDrag.current.max, next)))
     },
     onPointerUp: () => {
       if (!modDrag.current) return
@@ -334,7 +337,16 @@ function MatrixCell({
       onPointerMove={(e) => {
         if (!dragRef.current) return
         const sens = e.shiftKey ? 1.2 : 5.0
-        const next = Math.max(0, Math.min(1024, Math.round(dragRef.current.startVal + (dragRef.current.startY - e.clientY) * sens)))
+        const px = (dragRef.current.startY - e.clientY) / getUiScale()
+        const next = Math.max(
+          0,
+          Math.min(
+            1024,
+            e.shiftKey
+              ? Math.round(dragRef.current.startVal + px * sens)
+              : snapToCenter(dragRef.current.startVal, px, sens, CENTER_DEPTH),
+          ),
+        )
         onChangeDepth(dragRef.current.slot, next)
       }}
       onPointerUp={() => {

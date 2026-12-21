@@ -51,6 +51,8 @@ export interface PatchSyncOptions {
   channel: number
   /** Idle time after the last edit that needs a whole-patch send (Edisyn: 1 s). */
   fullSendDelayMs?: number
+  /** Called when an active parameter is changed from the hardware synth (incoming NRPN). */
+  onSynthParam?: (key: string, value: number) => void
 }
 
 /** Keys whose value changes what other params' bytes mean (BPM sync, mutant mode, FX type). */
@@ -196,6 +198,7 @@ export class PatchSync {
       return
     }
     this.apply(key, value, 'synth')
+    this.options.onSynthParam?.(key, value)
   }
 
   private apply(key: string, value: number, from: 'editor' | 'synth') {

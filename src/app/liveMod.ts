@@ -508,9 +508,19 @@ function handleLiveMidi(msg: LiveMidiMsg) {
     if (rec) rec.polyAt = pressure
     else noteState.set(key, { vel: 0, polyAt: pressure })
   } else if (msg.kind === 'bend') {
-    // midiparse may deliver a single 0..16383 value or (lsb, msb)
-    const raw = msg.b > 0 ? msg.a + msg.b * 128 : msg.a
-    pitchBend = Math.max(-1, Math.min(1, (raw - 8192) / 8192))
+    // Max's default [midiparse] outlet 5 emits 7-bit pitch bend 0..127 (center 64) with b=0.
+    // Also handle 14-bit (lsb, msb), unsigned 0..16383, and signed -8192..8191 (@hires).
+    let norm: number
+    if (msg.b > 0) {
+      norm = (msg.a + msg.b * 128 - 8192) / 8192
+    } else if (msg.a < 0) {
+      norm = msg.a >= -64 ? msg.a / 64 : msg.a / 8192
+    } else if (msg.a > 127) {
+      norm = (msg.a - 8192) / 8192
+    } else {
+      norm = msg.a >= 64 ? (msg.a - 64) / 63 : (msg.a - 64) / 64
+    }
+    pitchBend = Math.max(-1, Math.min(1, norm))
   }
 }
 
