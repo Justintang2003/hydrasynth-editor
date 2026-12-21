@@ -10,6 +10,7 @@ import { RestoreDialog } from './RestoreDialog'
 import { ParamMenu } from './Modulation'
 import { ModDragLayer } from './ModDragLayer'
 import { armMod, disarmMod, getModArmed, getModDrag, subscribeModArmed } from './modDrag'
+import { clearModHover } from './modHover'
 import { ModuleSelect } from './ModuleSelect'
 import { MidiPort } from './Pads'
 import { PatchHeading } from './PatchHeading'
@@ -303,7 +304,7 @@ function ModButton() {
       type="button"
       className={`mod-arm-btn${armed ? ' is-armed' : ''}`}
       aria-pressed={armed}
-      title="Modulation mode: click (or hold on touch) to highlight sources, then drag or click a source onto a knob"
+      title="Modulation mode (M): click (or hold on touch) to highlight sources, then drag or click a source onto a knob"
       onPointerDown={onPointerDown}
     >
       Mod
@@ -321,6 +322,7 @@ export function App() {
     : undefined
   const [view, setView] = useState<'overview' | 'modmatrix' | 'macros' | 'detail'>('overview')
   const [showPatching, setShowPatching] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [patchingFilter, setPatchingFilter] = useState<PatchingFilter>(() => new Set(ALL_PATCHING_CATEGORIES))
   const [patchingMenuOpen, setPatchingMenuOpen] = useState(false)
   const patchingWrapRef = useRef<HTMLDivElement>(null)
@@ -377,6 +379,93 @@ export function App() {
   const hasPatch = useEditor((s) => !!s.sync?.patch)
   const welcome = useEditor((s) => s.welcome)
   const connected = useEditor((s) => s.connection.status === 'connected')
+
+  // Global editor shortcuts:
+  // - ⌘S / Ctrl+S: open Write Patch dialog
+  // - 1–4: switch view (Overview / Mod Matrix / Macro Assign / Module Detail)
+  // - M / P: toggle Mod mode / Show Patching (on Overview)
+  // - ?: toggle keyboard shortcuts quick help
+  // - Esc: close menu -> disarm Mod -> clear hover highlight
+  useEffect(() => {
+    const isTypingTarget = (el: EventTarget | null) => {
+      const t = el as HTMLElement | null
+      return Boolean(
+        t &&
+          (t.isContentEditable ||
+            t.tagName === 'INPUT' ||
+            t.tagName === 'TEXTAREA' ||
+            t.tagName === 'SELECT'),
+      )
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat) return
+      const dialogOpen = Boolean(document.querySelector('dialog[open]'))
+
+      // Save / Write patch (⌘S / Ctrl+S)
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        if (isTypingTarget(e.target)) return
+        e.preventDefault()
+        if (!dialogOpen && hasPatch) {
+          window.dispatchEvent(new Event('hydrasynth:write'))
+        }
+        return
+      }
+
+      // Quick help toggle (?) works even when shortcuts dialog is open.
+      if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (isTypingTarget(e.target)) return
+        if (dialogOpen && !shortcutsOpen) return
+        e.preventDefault()
+        setShortcutsOpen((v) => !v)
+        return
+      }
+
+      // Esc hierarchy when no modal dialog is open.
+      if (e.key === 'Escape') {
+        if (dialogOpen) return
+        if (patchingMenuOpen) {
+          e.preventDefault()
+          setPatchingMenuOpen(false)
+        } else if (getModArmed()) {
+          e.preventDefault()
+          disarmMod()
+        } else {
+          clearModHover()
+        }
+        return
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey || dialogOpen || isTypingTarget(e.target)) return
+      if (!hasPatch) return
+
+      // View switching (1-4)
+      if (e.key === '1') {
+        e.preventDefault()
+        setView('overview')
+      } else if (e.key === '2') {
+        e.preventDefault()
+        setView('modmatrix')
+      } else if (e.key === '3') {
+        e.preventDefault()
+        setView('macros')
+      } else if (e.key === '4') {
+        e.preventDefault()
+        setView('detail')
+      } else if (view === 'overview') {
+        const k = e.key.toLowerCase()
+        if (k === 'm') {
+          e.preventDefault()
+          if (getModArmed()) disarmMod()
+          else armMod()
+        } else if (k === 'p') {
+          e.preventDefault()
+          setShowPatching((v) => !v)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [hasPatch, view, patchingMenuOpen, shortcutsOpen])
 
   const openDetail = (moduleId: string) => {
     if (moduleId === 'modmatrix') {
@@ -450,7 +539,7 @@ export function App() {
                   type="button"
                   className={`patching-btn${showPatching ? ' is-on' : ''}`}
                   aria-pressed={showPatching}
-                  title="Left-click: toggle patch cables. Right-click: multi-select Modulation / Macros / Expression / All"
+                  title="Left-click or P: toggle patch cables. Right-click: multi-select Modulation / Macros / Expression / All"
                   onClick={() => setShowPatching((v) => !v)}
                   onContextMenu={(e) => {
                     e.preventDefault()
@@ -505,6 +594,15 @@ export function App() {
               <ModButton />
             </>
           )}
+          <button
+            type="button"
+            className="shortcuts-btn"
+            title="Keyboard shortcuts (?)"
+            aria-label="Keyboard shortcuts"
+            onClick={() => setShortcutsOpen(true)}
+          >
+            ?
+          </button>
         </div>
       </div>
       {hasPatch && view === 'overview' ? (
@@ -537,7 +635,96 @@ export function App() {
       <WaitDialog />
       <BackupDialog />
       <RestoreDialog />
+      <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       {welcome && connected && !hasPatch && <WelcomeDialog />}
     </div>
+  )
+}
+
+function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const d = ref.current
+    if (!d) return
+    if (open && !d.open) d.showModal()
+    else if (!open && d.open) d.close()
+  }, [open])
+
+  const groups: { title: string; items: { keys: string[]; desc: string }[] }[] = [
+    {
+      title: 'Navigation',
+      items: [
+        { keys: ['1'], desc: 'Overview' },
+        { keys: ['2'], desc: 'Mod Matrix' },
+        { keys: ['3'], desc: 'Macro Assign' },
+        { keys: ['4'], desc: 'Module Detail' },
+      ],
+    },
+    {
+      title: 'Overview & Modulation',
+      items: [
+        { keys: ['M'], desc: 'Toggle Mod mode (assign modulation)' },
+        { keys: ['P'], desc: 'Toggle Show Patching cables' },
+        { keys: ['Esc'], desc: 'Close menu, exit Mod mode, or clear highlight' },
+        { keys: ['⌘-Drag'], desc: 'Drag a source onto a knob to modulate' },
+        { keys: ['Shift'], desc: 'Fine drag / disable snap-to-zero on depth' },
+      ],
+    },
+    {
+      title: 'Editing & Utility',
+      items: [
+        { keys: ['⌘Z'], desc: 'Undo' },
+        { keys: ['⇧⌘Z'], desc: 'Redo' },
+        { keys: ['⌘S'], desc: 'Write patch to synth' },
+        { keys: ['Double-click'], desc: 'Reset dial to Init / zero' },
+        { keys: ['?'], desc: 'Toggle this shortcuts sheet' },
+      ],
+    },
+  ]
+
+  return (
+    <dialog
+      ref={ref}
+      className="shortcuts-dialog"
+      onCancel={(e) => {
+        e.preventDefault()
+        onClose()
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current) onClose()
+      }}
+    >
+      <div className="shortcuts-dialog__head">
+        <h3>Keyboard Shortcuts</h3>
+        <button type="button" className="shortcuts-dialog__close" onClick={onClose} aria-label="Close">
+          ×
+        </button>
+      </div>
+      <div className="shortcuts-dialog__body">
+        {groups.map((g) => (
+          <section key={g.title} className="shortcuts-dialog__group">
+            <h4>{g.title}</h4>
+            <dl>
+              {g.items.map((item) => (
+                <div key={item.desc} className="shortcuts-dialog__row">
+                  <dt>
+                    {item.keys.map((k) => (
+                      <kbd key={k}>{k}</kbd>
+                    ))}
+                  </dt>
+                  <dd>{item.desc}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ))}
+      </div>
+      <div className="shortcuts-dialog__foot">
+        <span className="shortcuts-dialog__hint">Ctrl works in place of ⌘ on Windows/Linux</span>
+        <button type="button" className="expr-dialog__done" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </dialog>
   )
 }

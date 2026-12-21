@@ -1953,6 +1953,134 @@ html.mod-dragging * { user-select: none !important; cursor: grabbing !important;
 }
 .expr-dialog__done:hover { background: #ffa24a; }
 
+/* ============ Keyboard shortcuts button & quick help dialog ============ */
+.shortcuts-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: #aeb4c0;
+  background: #1f1f24;
+  border: 1px solid #3a3a44;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.shortcuts-btn:hover {
+  color: #fff;
+  border-color: #f18c2e;
+}
+.shortcuts-dialog {
+  width: min(460px, 92vw);
+  padding: 0;
+  color: #e4e7ee;
+  background: #17171c;
+  border: 1px solid #353540;
+  border-radius: 8px;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.72);
+}
+.shortcuts-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.62);
+}
+.shortcuts-dialog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid #2b2b34;
+}
+.shortcuts-dialog__head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.shortcuts-dialog__close {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  font-size: 18px;
+  line-height: 1;
+  color: #9aa0ad;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.shortcuts-dialog__close:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+.shortcuts-dialog__body {
+  padding: 12px 16px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.shortcuts-dialog__group h4 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f18c2e;
+}
+.shortcuts-dialog__group dl {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.shortcuts-dialog__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+.shortcuts-dialog__row dt {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.shortcuts-dialog__row dd {
+  margin: 0;
+  color: #cfd3dc;
+  text-align: right;
+}
+.shortcuts-dialog kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 2px 6px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: #eef1f7;
+  background: #25252d;
+  border: 1px solid #3f3f4c;
+  border-bottom-width: 2px;
+  border-radius: 4px;
+}
+.shortcuts-dialog__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid #2b2b34;
+}
+.shortcuts-dialog__hint {
+  font-size: 11px;
+  color: #8b92a0;
+}
+
 /* ============ Show Patching easter-egg button & SVG cable overlay ============ */
 .patching-wrap {
   position: relative;
@@ -2112,6 +2240,99 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
 }
 .scope-hint strong { color: #c8ccd4; font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; }
 .scope-hint em { font-style: normal; color: #f1a65a; }
+.scope-head__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.scope-input-btn {
+  padding: 1px 6px;
+  font-family: inherit;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #aeb4c0;
+  background: #1f1f24;
+  border: 1px solid #3a3a44;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.scope-input-btn:hover,
+.scope-input-btn.is-open {
+  color: #fff;
+  border-color: #f18c2e;
+}
+.scope-hint--controls {
+  gap: 6px;
+  padding: 8px 10px;
+  background: rgba(16, 16, 19, 0.88);
+}
+.scope-picker {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  max-width: 260px;
+}
+.scope-select {
+  min-width: 0;
+  padding: 2px 4px;
+  font-family: inherit;
+  font-size: 10px;
+  color: #e4e7ee;
+  background: #1c1c22;
+  border: 1px solid #3a3a44;
+  border-radius: 3px;
+  outline: none;
+}
+.scope-select:focus {
+  border-color: #f18c2e;
+}
+.scope-select--device {
+  flex: 1 1 auto;
+}
+.scope-select--channel {
+  flex: 0 0 60px;
+}
+.scope-picker__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.scope-btn {
+  padding: 2px 10px;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  color: #d6dae2;
+  background: #25252d;
+  border: 1px solid #3f3f4c;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.scope-btn:hover:not(:disabled) {
+  color: #fff;
+  border-color: #6b707d;
+}
+.scope-btn--primary {
+  color: #16161a;
+  background: #f18c2e;
+  border-color: #f18c2e;
+}
+.scope-btn--primary:hover:not(:disabled) {
+  background: #ffa24a;
+  border-color: #ffa24a;
+}
+.scope-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.scope-error {
+  color: #ff7b7b;
+  font-size: 9.5px;
+}
 
 /* Both modulation dots stack vertically at the knob's top-left (macro above matrix). */
 

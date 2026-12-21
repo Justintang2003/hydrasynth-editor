@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { slotName } from '../sync/patchSync'
 import { WriteIcon } from './icons'
 import { WriteDialog } from './PatchBar'
@@ -17,6 +17,15 @@ export function PatchHeading() {
   const lastSlot = useEditor((s) => s.lastSlot)
   const [writing, setWriting] = useState(false)
   useEditor((s) => s.sync?.revision)
+
+  useEffect(() => {
+    const onWrite = () => {
+      if (!demo && !busy && connected && patch) setWriting(true)
+    }
+    window.addEventListener('hydrasynth:write', onWrite)
+    return () => window.removeEventListener('hydrasynth:write', onWrite)
+  }, [demo, busy, connected, patch])
+
   if (!patch) return null
   const [tag, where] = demo
     ? ['Demo', 'A built-in patch; nothing is sent to a synth']
@@ -39,7 +48,7 @@ export function PatchHeading() {
           className="function-button with-icon patch-heading__write"
           onClick={() => setWriting(true)}
           disabled={busy || !connected}
-          title={connected ? undefined : 'Connect to the synth to write'}
+          title={connected ? 'Write patch to synth (⌘S)' : 'Connect to the synth to write'}
         >
           <WriteIcon />
           Write…

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { isMaxJweb } from '../midi/maxBridge'
+import { webScopeInput, type ScopeInputState } from './scopeAudioInput'
 import { getScope, subscribeScope } from './scopeFeed'
 
 const TRACE_COLOR = '#f18c2e'
@@ -9,7 +11,14 @@ const AGC_FLOOR = 0.0015
 /** Hysteresis (in normalised units) for the rising zero-crossing trigger. */
 const HYST = 0.06
 
-function draw(ctx: CanvasRenderingContext2D, W: number, H: number, raw: number[], agcRef: { current: number }, dpr: number) {
+function draw(
+  ctx: CanvasRenderingContext2D,
+  W: number,
+  H: number,
+  raw: ArrayLike<number>,
+  agcRef: { current: number },
+  dpr: number,
+) {
   ctx.setTransform(1, 0, 0, 1, 0, 0)
   ctx.shadowBlur = 0
   ctx.fillStyle = '#101013'
@@ -113,30 +122,52 @@ function draw(ctx: CanvasRenderingContext2D, W: number, H: number, raw: number[]
   ctx.shadowBlur = 0
 }
 
-/** Real-time audio oscilloscope: draws the newest waveform frames from the Hydrasynth_Scope
- *  companion audio effect on a canvas (stable trigger + smooth auto-gain so the trace stays
- *  steady and full); shows a hint while that device isn't running. */
+/** Real-time audio oscilloscope:
+ *  - Inside Max for Live (jweb), draws waveform frames from the Hydrasynth_Scope companion device.
+ *  - In the web version, lets the user pick a system audio input device and channel via Web Audio API. */
 export function ScopeCard() {
+  const inMax = isMaxJweb()
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const [connected, setConnected] = useState(() => getScope().connected)
+  const [m4lConnected, setM4lConnected] = useState(() => getScope().connected)
+  const [webInput, setWebInput] = useState<ScopeInputState>(() => webScopeInput.getState())
+  const [pickerOpen, setPickerOpen] = useState(false)
   const frameRef = useRef<number[]>(getScope().frame)
   const seqRef = useRef(getScope().seq)
   const agcRef = useRef(0)
 
+  const connected = inMax ? m4lConnected : webInput.active
+
   useEffect(() => {
-    let isOn = getScope().connected
-    const sync = () => {
-      const s = getScope()
-      frameRef.current = s.frame
-      seqRef.current = s.seq
-      if (s.connected !== isOn) {
-        isOn = s.connected
-        setConnected(s.connected)
+    if (inMax) {
+      let isOn = getScope().connected
+      const sync = () => {
+        const s = getScope()
+        frameRef.current = s.frame
+        seqRef.current = s.seq
+        if (s.connected !== isOn) {
+          isOn = s.connected
+          setM4lConnected(s.connected)
+        }
+      }
+      sync()
+      return subscribeScope(sync)
+    }
+    setWebInput(webScopeInput.getState())
+    return webScopeInput.subscribe(() => setWebInput(webScopeInput.getState()))
+  }, [inMax])
+
+  useEffect(() => {
+    if (!pickerOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        setPickerOpen(false)
       }
     }
-    sync()
-    return subscribeScope(sync)
-  }, [])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [pickerOpen])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -164,28 +195,156 @@ export function ScopeCard() {
         canvas.height = h
         drawnSeq = -1 // force redraw
       }
-      if (drawnSeq === seqRef.current) return
-      drawnSeq = seqRef.current
-      draw(ctx, w, h, frameRef.current, agcRef, dpr)
+      if (inMax) {
+        if (drawnSeq === seqRef.current) return
+        drawnSeq = seqRef.current
+        draw(ctx, w, h, frameRef.current, agcRef, dpr)
+      } else {
+        const samples = webScopeInput.readFrame()
+        if (samples) {
+          drawnSeq = -1
+          draw(ctx, w, h, samples, agcRef, dpr)
+        } else if (drawnSeq !== 0) {
+          drawnSeq = 0
+          agcRef.current = 0
+          draw(ctx, w, h, [], agcRef, dpr)
+        }
+      }
     }
     raf = requestAnimationFrame(render)
     return () => cancelAnimationFrame(raf)
-  }, [])
+  }, [inMax])
+
+  const channelLabel =
+    webInput.channel === 'mix' ? 'Mix' : `Ch ${webInput.channel + 1}`
+
+  const channelOptions: { value: string; label: string }[] = [{ value: 'mix', label: 'Mix' }]
+  for (let i = 0; i < Math.max(1, webInput.channelCount); i++) {
+    channelOptions.push({ value: String(i), label: `Ch ${i + 1}` })
+  }
+
+  const handleDeviceChange = (nextId: string) => {
+    if (!nextId) {
+      webScopeInput.stop()
+      return
+    }
+    void webScopeInput.start(nextId)
+  }
+
+  const handleChannelChange = (val: string) => {
+    if (val === 'mix') {
+      webScopeInput.setChannel('mix')
+    } else {
+      const idx = Number.parseInt(val, 10)
+      if (!Number.isNaN(idx)) webScopeInput.setChannel(idx)
+    }
+  }
+
+  const showWebOverlay = !inMax && (!webInput.active || pickerOpen)
 
   return (
     <div className="dash-card dash-scope-card">
       <div className="dash-card__head">
         <span className="dash-card__title">OSCILLOSCOPE</span>
-        <span className={`scope-status ${connected ? 'is-on' : ''}`}>{connected ? 'LIVE' : 'NO AUDIO'}</span>
+        <div className="scope-head__actions">
+          {!inMax && (
+            <button
+              type="button"
+              className={`scope-input-btn${pickerOpen ? ' is-open' : ''}`}
+              title="Select audio input device and channel"
+              onClick={() => {
+                if (!pickerOpen) void webScopeInput.refreshDevices()
+                setPickerOpen((v) => !v)
+              }}
+            >
+              {webInput.active ? channelLabel : 'Input'}
+            </button>
+          )}
+          <span className={`scope-status ${connected ? 'is-on' : ''}`}>
+            {connected ? 'LIVE' : 'NO AUDIO'}
+          </span>
+        </div>
       </div>
       <div className="scope-screen">
         <canvas ref={canvasRef} className="scope-canvas" aria-hidden="true" />
-        {!connected && (
+        {inMax && !connected && (
           <div className="scope-hint">
             <strong>No audio</strong>
             <span>
               Place <em>Hydrasynth_Scope</em> (Audio Effects → Max Audio Effect) on a track taking the synth input (e.g. Motu M4 In 3/4) — add your own gain before it if needed
             </span>
+          </div>
+        )}
+        {showWebOverlay && (
+          <div className="scope-hint scope-hint--controls">
+            {!webInput.supported ? (
+              <>
+                <strong>Unavailable</strong>
+                <span>{webInput.error ?? 'Audio input requires HTTPS or localhost.'}</span>
+              </>
+            ) : (
+              <>
+                <div className="scope-picker">
+                  <select
+                    className="scope-select scope-select--device"
+                    aria-label="Audio input device"
+                    value={webInput.deviceId}
+                    disabled={webInput.loading}
+                    onChange={(e) => handleDeviceChange(e.target.value)}
+                  >
+                    <option value="">{webInput.hasLabels ? '— Select audio input —' : 'Default audio input'}</option>
+                    {webInput.devices.map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="scope-select scope-select--channel"
+                    aria-label="Audio input channel"
+                    value={webInput.channel === 'mix' ? 'mix' : String(webInput.channel)}
+                    disabled={webInput.loading}
+                    onChange={(e) => handleChannelChange(e.target.value)}
+                  >
+                    {channelOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="scope-picker__actions">
+                  {!webInput.active ? (
+                    <button
+                      type="button"
+                      className="scope-btn scope-btn--primary"
+                      disabled={webInput.loading}
+                      onClick={() => void webScopeInput.start(webInput.deviceId || undefined)}
+                    >
+                      {webInput.loading ? 'Opening…' : webInput.hasLabels ? 'Enable' : 'Allow & Enable'}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="scope-btn"
+                        onClick={() => webScopeInput.stop()}
+                      >
+                        Off
+                      </button>
+                      <button
+                        type="button"
+                        className="scope-btn scope-btn--primary"
+                        onClick={() => setPickerOpen(false)}
+                      >
+                        Done
+                      </button>
+                    </>
+                  )}
+                </div>
+                {webInput.error && <span className="scope-error">{webInput.error}</span>}
+              </>
+            )}
           </div>
         )}
       </div>
