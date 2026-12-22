@@ -1,14 +1,15 @@
 // The synth's Left display: the wave of an oscillator, the shape of an envelope, an LFO or a
 // filter's response -- and here also a place to edit them by dragging. The dials stay the
 // keyboard-accessible way to set every value these handles change.
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { choicesOf, formatValue } from '../params/display'
 import { param, type Patch } from '../params/patch'
 import { F_MAX, F_MIN, cutoffHz, filter1Gain, filter2Gain, responseCurve } from '../ui/filterResponse'
 import { envelopeShape, lfoShape, type Point } from '../ui/shapes'
 import { useWaveCycles } from '../ui/waveCycles'
 import { morphAt } from '../ui/waves'
 import { Stepper } from './controls/Stepper'
-import { getLiveDelta, liveParamValue, subscribeLiveMod } from './liveMod'
+import { getEnvLiveState, getLfoLiveState, getLiveDelta, liveParamValue, subscribeLiveMod } from './liveMod'
 import { useModulations } from './Modulation'
 import { useEditor, useGesture } from './store'
 import { getUiScale } from './uiScale'
@@ -139,6 +140,13 @@ function EnvelopeGraph({ patch, env }: { patch: Patch; env: number }) {
     const near = points.reduce((best, q) => (Math.abs(q.x - x) < Math.abs(best.x - x) ? q : best), points[0])
     return { cx: ex(x), cy: ey(from === to ? from : near.y) }
   }
+  const envLiveKey = useSyncExternalStore(subscribeLiveMod, () => {
+    const st = getEnvLiveState(env - 1)
+    return `${st.phase}:${Math.round(st.level * 100)}:${Math.round(st.playhead * 200)}`
+  })
+  const envLive = getEnvLiveState(env - 1)
+  void envLiveKey
+  const playheadX = envLive.phase !== 'idle' ? envLive.playhead : null
   const area = `${epath(points)} L${w - PAD},${h - PAD} L${PAD},${h - PAD} Z`
   return (
     <svg ref={svgRef} viewBox={`0 0 ${w} ${h}`} className="screen__graph screen__graph--edit" aria-label={`Envelope ${env}: drag the points to edit`}>
@@ -148,6 +156,23 @@ function EnvelopeGraph({ patch, env }: { patch: Patch; env: number }) {
       <line x1={PAD} x2={w - PAD} y1={h - PAD} y2={h - PAD} className="screen__grid" />
       <path d={area} className="screen__area" />
       <path d={epath(points)} className="screen__line" />
+      {playheadX !== null && (
+        <>
+          <line
+            x1={ex(playheadX)}
+            x2={ex(playheadX)}
+            y1={PAD}
+            y2={h - PAD}
+            className="screen__playhead-line"
+          />
+          <circle
+            cx={ex(playheadX)}
+            cy={ey(envLive.level)}
+            r={Math.min(w, h) < 64 ? 1.8 : 3}
+            className="screen__playhead-dot"
+          />
+        </>
+      )}
       {/* Later handles sit on top where they meet: Attack wins over Delay and Hold at 0. */}
       <Handle cx={ex(marks[1])} cy={ey(0)} title="Delay" {...time('delay')} />
       <Handle cx={ex(marks[3])} cy={ey(1)} title="Hold" {...time('hold')} />
@@ -177,17 +202,46 @@ function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
   const svgRef = useRef<SVGSVGElement>(null)
   const { w, h } = useSvgSize(svgRef)
   const mods = useModulations()
+  const set = useEditor((s) => s.set)
   const p = `lfo${lfo}`
+  const waveKey = `${p}wave`
+  const waveDef = param(waveKey)
+  const waveValue = Math.round(patch.get(waveKey))
+  const waveChoices = choicesOf(waveDef)
+  const [waveOpen, setWaveOpen] = useState(false)
+  const waveRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!waveOpen) return
+    const onDown = (e: PointerEvent) => {
+      if (!waveRef.current?.contains(e.target as Node)) setWaveOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setWaveOpen(false)
+    }
+    window.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [waveOpen])
   const sync = patch.get(`${p}bpmsync`) !== 0
   const rateKey = `${p}ratesync${sync ? 'on' : 'off'}`
   const delayKey = `${p}delaysync${sync ? 'on' : 'off'}`
   const fadeKey = `${p}fadeinsync${sync ? 'on' : 'off'}`
-  const curveKeys = [rateKey, delayKey, fadeKey, `${p}level`, `${p}phase`, `${p}wave`, `${p}smooth`, `${p}steps`]
+  const curveKeys = [rateKey, delayKey, fadeKey, `${p}level`, `${p}phase`, `${p}wave`, `${p}smooth`, `${p}steps`, `${p}quantize`]
   const liveKeys = curveKeys.filter((k) => (mods.get(k)?.length ?? 0) > 0)
-  useSyncExternalStore(
-    liveKeys.length ? subscribeLiveMod : noopSubscribe,
-    liveKeys.length ? () => liveKeys.map((k) => getLiveDelta(k)).join('|') : zeroSnapshot,
-  )
+  // Always subscribe while mounted so the real-time LFO playhead cursor stays animated.
+  useSyncExternalStore(subscribeLiveMod, () => {
+    const st = getLfoLiveState(lfo - 1)
+    const pos = st.oneShot
+      ? Math.round((st.elapsed / Math.max(0.001, st.window)) * 200)
+      : Math.round(st.phase * 200)
+    const delayTick = st.delay > 0 && st.elapsed < st.delay ? Math.round((st.elapsed / st.delay) * 100) : 100
+    const base = `${pos}:${delayTick}:${st.running ? 1 : 0}`
+    return liveKeys.length ? `${base}|${liveKeys.map((k) => getLiveDelta(k)).join('|')}` : base
+  })
+  const lfoLive = getLfoLiveState(lfo - 1)
   const valueOf = (key: string) => liveParamValue(key, patch.get(key))
   const shape = lfoShape(patch, lfo, valueOf)
   // Drawn in real pixels of the box it is given, like the envelope: the Overview's small
@@ -200,11 +254,41 @@ function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
   const d = shape.points.map((p, i) => `${i ? 'L' : 'M'}${lx(p.x).toFixed(1)},${ly(p.y).toFixed(1)}`).join(' ')
   const stroke = compact ? 1.25 : 2
   const grid = compact ? 0.6 : 1
+  // Playhead cursor:
+  // - One-Shot: follows real elapsed time over the full shape window (delay -> 1 cycle -> held tail).
+  // - Looping: walks through Delay first (for Poly/Single LFOs), then across the active wave span.
+  let cursorX: number
+  if (lfoLive.oneShot) {
+    // Keep the playhead parked at its final elapsed position (e.g. end of the held tail)
+    // even after note release, instead of snapping back to 0.
+    cursorX = Math.max(0, Math.min(1, lfoLive.elapsed / Math.max(0.001, shape.window)))
+  } else if (lfoLive.delay > 0 && shape.delayX > 0.004) {
+    if (!lfoLive.running) {
+      cursorX = 0
+    } else if (lfoLive.elapsed < lfoLive.delay) {
+      cursorX = (lfoLive.elapsed / lfoLive.delay) * shape.delayX
+    } else {
+      cursorX = shape.delayX + lfoLive.phase * Math.max(0.001, 1 - shape.delayX)
+    }
+  } else {
+    cursorX = shape.delayX + lfoLive.phase * Math.max(0.001, 1 - shape.delayX)
+  }
+  const cursorPt = shape.points.reduce(
+    (best, q) => (Math.abs(q.x - cursorX) < Math.abs(best.x - cursorX) ? q : best),
+    shape.points[0] ?? { x: cursorX, y: 0.5 },
+  )
   // Delay and Fade In boundaries, when either takes up visible time.
   const delayLine = shape.delayX > 0.004
   const fadeLine = shape.fadeX - shape.delayX > 0.004 && shape.fadeX < 0.996
   return (
-    <Stepper paramKey={`lfo${lfo}wave`} showName>
+    <Stepper
+      paramKey={`lfo${lfo}wave`}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        setWaveOpen(true)
+      }}
+    >
       <svg ref={svgRef} viewBox={`0 0 ${w} ${h}`} className="screen__graph" aria-hidden="true">
         <line x1={pad} x2={w - pad} y1={h / 2} y2={h / 2} className="screen__grid" style={{ strokeWidth: grid }} />
         <line x1={w / 2} x2={w / 2} y1={pad} y2={h - pad} className="screen__grid" style={{ strokeWidth: grid }} />
@@ -229,9 +313,65 @@ function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
           />
         )}
         <path d={d} className="screen__line" style={{ strokeWidth: stroke }} />
+        {/* Real-time LFO phase cursor */}
+        <line
+          x1={lx(cursorX)}
+          x2={lx(cursorX)}
+          y1={pad}
+          y2={h - pad}
+          className={`screen__playhead-line${lfoLive.running ? '' : ' is-idle'}`}
+          style={{ strokeWidth: compact ? 0.7 : 1 }}
+        />
+        <circle
+          cx={lx(cursorX)}
+          cy={ly(cursorPt.y)}
+          r={compact ? 1.8 : 3}
+          className={`screen__playhead-dot${lfoLive.running ? '' : ' is-idle'}`}
+        />
         {/* The wave's starting value; it moves with Phase, Phase shifting the curve. */}
         <circle cx={lx(shape.start.x)} cy={ly(shape.start.y)} r={compact ? 1.4 : 2.5} className="screen__start" />
       </svg>
+      <div className="wave-pick" ref={waveRef}>
+        <button
+          type="button"
+          className="screen__stepper-name wave-pick__btn"
+          title={`${formatValue(waveDef, waveValue)} — click or right-click to choose wave`}
+          aria-haspopup="menu"
+          aria-expanded={waveOpen}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            setWaveOpen((v) => !v)
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            setWaveOpen(true)
+          }}
+        >
+          {formatValue(waveDef, waveValue)}
+        </button>
+        {waveOpen && (
+          <div className="wave-pick__menu" role="menu" onPointerDown={(e) => e.stopPropagation()}>
+            {waveChoices.map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                role="menuitemradio"
+                aria-checked={v === waveValue}
+                className={v === waveValue ? 'is-active' : undefined}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  set(waveKey, v)
+                  setWaveOpen(false)
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </Stepper>
   )
 }

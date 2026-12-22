@@ -375,12 +375,10 @@
    - the OSC "Mode / Bit" select row above the knobs,
    - the single Mode / Source dropdown rows of the MUT cards (the .dash-pair rows of dials
      below them keep the box),
-   - the LFO card's first row (WAVE + Sync toggle; its buttons already match in height),
    - the ARPEGGIATOR's On / Div / Mode select row above its knobs. */
 .dash .dash-card__head .param-shell .control__widget,
 .dash .osc-selects .param-shell .control__widget,
 .dash .dash-knobs--mut > .param-shell .control__widget,
-.dash .dash-lfo-top .param-shell .control__widget,
 .dash .fx-select-row .param-shell .control__widget {
   display: contents;
 }
@@ -389,7 +387,6 @@
 .dash .dash-card__head .param-shell .control__value--spacer,
 .dash .osc-selects .param-shell .control__value--spacer,
 .dash .dash-knobs--mut > .param-shell .control__value--spacer,
-.dash .dash-lfo-top .param-shell .control__value--spacer,
 .dash .fx-select-row .param-shell .control__value--spacer {
   display: none;
 }
@@ -554,14 +551,15 @@
 
 .dash-lfo-top {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) auto;
+  grid-template-columns: minmax(0, 1.35fr) repeat(3, minmax(0, 1fr));
   gap: 2px;
   align-items: start;
+  justify-items: center;
 }
 
 .dash-lfo-bot {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 2px;
   justify-items: center;
   align-items: start;
@@ -1047,6 +1045,94 @@
   pointer-events: none;
 }
 
+.wt-cell__live-val {
+  position: absolute;
+  right: 4px;
+  bottom: 1px;
+  z-index: 2;
+  font-size: 8px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.85);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+  transition: right 0.12s ease;
+}
+.wt-cell--active:hover .wt-cell__live-val {
+  right: 18px;
+}
+
+.wt-cell__mute {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 3;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 8px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.6);
+  background: rgba(0, 0, 0, 0.4);
+  border: 0;
+  border-radius: 2px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.wt-cell:hover .wt-cell__mute,
+.wt-cell__mute.is-muted {
+  opacity: 1;
+}
+.wt-cell__mute:hover {
+  color: #fff;
+  background: rgba(241, 140, 46, 0.55);
+}
+.wt-cell__mute.is-muted {
+  color: #16161a;
+  background: #f18c2e;
+}
+.wt-cell--muted {
+  border-style: dashed;
+  opacity: 0.72;
+}
+.wt-cell--muted .wt-cell__bar {
+  opacity: 0.25;
+}
+
+.wt-cell--trace-up {
+  box-shadow: inset 0 0 0 1.5px rgba(59, 232, 255, 0.9), 0 0 8px rgba(59, 232, 255, 0.3);
+  z-index: 5;
+}
+.wt-cell--trace-down {
+  box-shadow: inset 0 0 0 1.5px rgba(241, 140, 46, 0.95), 0 0 8px rgba(241, 140, 46, 0.32);
+  z-index: 5;
+}
+.wt-cell--trace-self {
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.85);
+  z-index: 5;
+}
+.wt-cell--dim {
+  opacity: 0.38;
+  transition: opacity 0.14s ease;
+}
+
+.screen__playhead-line {
+  stroke: rgba(241, 140, 46, 0.65);
+  pointer-events: none;
+}
+.screen__playhead-dot {
+  fill: #f18c2e;
+  filter: drop-shadow(0 0 3px rgba(241, 140, 46, 0.85));
+  pointer-events: none;
+}
+.screen__playhead-line.is-idle,
+.screen__playhead-dot.is-idle {
+  opacity: 0.35;
+}
+
 .wt-cell__clear {
   position: absolute;
   right: 2px;
@@ -1339,18 +1425,15 @@ body:has(.app--fit) {
 }
 .dash-knobs--flt .param-shell .choice__btn { font-size: 9.5px !important; padding: 0 4px !important; }
 
-/* LFO cards: compact two-row controls (slim toggle / dropdown) sharing the card's 34 px dials.
-   The WAVE dropdown (top row) and TRIG dropdown (bottom row) match the Sync toggle's height
-   and text size, so the two top-row buttons read as a pair. */
+/* LFO cards: all eight parameters on the overview. Wave/Rate/Sync/Trig sit in the top row and
+   Delay/Fade/Phase/Lvl in the bottom row; the graph's top-right text also picks the wave. */
 .dash-lfo-top .param-shell .toggle { align-items: center !important; }
-.dash-lfo-top .param-shell .toggle__button {
-  height: 22px !important; min-width: 46px !important; padding: 0 6px !important;
-  margin: 0 !important; font-size: 9.5px !important; line-height: 20px !important;
-}
+.dash-lfo-top .param-shell .toggle__button,
 .dash-lfo-top .param-shell .choice__btn {
-  height: 22px !important; font-size: 9.5px !important; padding: 0 6px !important;
+  height: 20px !important; min-width: 0 !important; width: 100% !important; max-width: 100% !important;
+  padding: 0 3px !important; margin: 0 !important; font-size: 9px !important; line-height: 18px !important;
 }
-.dash-lfo-bot .param-shell .choice__btn { height: 22px !important; font-size: 9.5px !important; padding: 0 4px !important; }
+.dash-lfo-top .param-shell .choice { max-width: 100% !important; }
 
 /* ============ Middle band between ENV and LFO: five narrow columns like the web GUI ============ */
 .dash-mid-band {
@@ -1767,8 +1850,17 @@ html.mod-dragging * { user-select: none !important; cursor: grabbing !important;
 .dash-bottom .dash-macro-card,
 .dash-bottom .dash-voice-card { padding-left: 4px; padding-right: 4px; }
 .dash-bottom .dash-macro-card .dash-grid4x2 { gap: 3px 1px; }
+.dash-bottom .dash-macro-card .macro-drag-wrap { min-width: 0; max-width: 100%; overflow: hidden; }
+.dash-bottom .dash-macro-card .param-shell { max-width: 100%; overflow: hidden; }
 .dash-bottom .dash-macro-card .param-shell .control__head,
-.dash-bottom .dash-voice-card .param-shell .control__head { max-width: 100%; }
+.dash-bottom .dash-voice-card .param-shell .control__head {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+  text-align: center;
+}
 .dash-bottom .dash-macro-card .param-shell .control__value,
 .dash-bottom .dash-voice-card .param-shell .control__value { max-width: 100%; }
 /* VOICES columns: the two dropdown cells (Poly, StMd) get more room than the knob cells. */
@@ -2589,3 +2681,26 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+
+/* Wave selector overlay on the LFO graph (overview and detail). */
+.wave-pick { position: absolute; top: 6px; right: 8px; z-index: 12; }
+.screen__stepper-name.wave-pick__btn {
+  position: static; pointer-events: auto; cursor: pointer; border: 0;
+  font: 600 12px/1 var(--label);
+  color: var(--oled-text); background: rgba(0, 0, 0, 0.75);
+  padding: 2px 6px; border-radius: 2px;
+}
+.screen__stepper-name.wave-pick__btn:hover { color: #fff; background: rgba(0, 0, 0, 0.92); }
+.wave-pick__menu {
+  position: absolute; top: calc(100% + 3px); right: 0; z-index: 40;
+  display: flex; flex-direction: column; min-width: 96px; max-height: 210px; overflow-y: auto;
+  padding: 3px; background: #1a1a1f; border: 1px solid #44444f; border-radius: 4px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+}
+.wave-pick__menu button {
+  text-align: left; padding: 4px 8px; border: 0; border-radius: 3px;
+  background: transparent; color: #dce0e8; font-size: 11px; cursor: pointer; white-space: nowrap;
+}
+.wave-pick__menu button:hover { background: rgba(241, 140, 46, 0.22); color: #fff; }
+.wave-pick__menu button.is-active { background: rgba(241, 140, 46, 0.34); color: #ffb166; font-weight: 600; }

@@ -73,6 +73,8 @@ export function envelopeShape(patch: Patch, env: number, steps = 24): EnvelopeSh
     release: seconds(patch, p, 'release'),
   }
   const sustain = Math.min(1, patch.get(`${p}sustain`) / 1024)
+  const quantize = patch.get(`${p}quantize`)
+  const q = (v: number) => (quantize > 0 ? quantizeLfoValue(v * 2 - 1, quantize) * 0.5 + 0.5 : v)
   const SUSTAIN_WIDTH = 0.18
   // Delay, attack, hold, decay, (sustain), release. Attack, decay and release keep a sliver
   // even at 0 ms so their handles stay apart; delay and hold vanish at 0.
@@ -88,15 +90,15 @@ export function envelopeShape(patch: Patch, env: number, steps = 24): EnvelopeSh
   const segment = (x0: number, x1: number, y0: number, y1: number, curve: number) => {
     for (let i = 1; i <= steps; i++) {
       const f = i / steps
-      points.push({ x: x0 + (x1 - x0) * f, y: y0 + (y1 - y0) * curveAt(f, curve) })
+      points.push({ x: x0 + (x1 - x0) * f, y: q(y0 + (y1 - y0) * curveAt(f, curve)) })
     }
   }
   segment(xs[1], xs[2], 0, 1, patch.get(`${p}atkcurve`))
-  points.push({ x: xs[3], y: 1 })
+  points.push({ x: xs[3], y: q(1) })
   segment(xs[3], xs[4], 1, sustain, patch.get(`${p}deccurve`))
-  points.push({ x: xs[5], y: sustain })
+  points.push({ x: xs[5], y: q(sustain) })
   segment(xs[5], xs[6], sustain, 0, patch.get(`${p}relcurve`))
-  return { points, marks: xs, sustain }
+  return { points, marks: xs, sustain: q(sustain) }
 }
 
 /** LFO waves in the synth's order (lfoNwave). */
@@ -112,6 +114,14 @@ function hash(n: number): number {
 /** Optional value accessor so callers can pass live-modulated parameter values instead of raw patch values. */
 export type ParamValueFn = (key: string) => number
 
+/** Quantizes a normalized LFO value (-1..1) to Hydrasynth's discrete levels (0=Off, 1..8 -> 257..3 levels). */
+export function quantizeLfoValue(v: number, quantizeIndex: number): number {
+  const q = Math.round(quantizeIndex)
+  if (q <= 0 || q > 8) return v
+  const half = (1 << (9 - q)) / 2 // 128, 64, 32, 16, 8, 4, 2, 1
+  return Math.max(-1, Math.min(1, Math.round(v * half) / half))
+}
+
 /** One value (-1..1) of LFO `lfo`'s wave at cycle position c (any real; 1 = one cycle). */
 export function lfoAt(patch: Patch, lfo: number, c: number, valueOf?: ParamValueFn): number {
   const get = valueOf ?? ((k: string) => patch.get(k))
@@ -119,30 +129,41 @@ export function lfoAt(patch: Patch, lfo: number, c: number, valueOf?: ParamValue
   const wave = Math.round(get(`${p}wave`))
   const phase = c + get(`${p}phase`) / 360
   const u = phase - Math.floor(phase)
+  let raw = 0
   switch (wave) {
     case SINE:
-      return Math.sin(2 * Math.PI * u)
+      raw = Math.sin(2 * Math.PI * u)
+      break
     case TRIANGLE:
-      return u < 0.25 ? 4 * u : u < 0.75 ? 2 - 4 * u : 4 * u - 4
+      raw = u < 0.25 ? 4 * u : u < 0.75 ? 2 - 4 * u : 4 * u - 4
+      break
     case SAW_UP:
-      return 2 * u - 1
+      raw = 2 * u - 1
+      break
     case SAW_DOWN:
-      return 1 - 2 * u
+      raw = 1 - 2 * u
+      break
     case SQUARE:
-      return u < 0.5 ? 1 : -1
+      raw = u < 0.5 ? 1 : -1
+      break
     case PULSE_27:
-      return u < 0.27 ? 1 : -1
+      raw = u < 0.27 ? 1 : -1
+      break
     case PULSE_13:
-      return u < 0.13 ? 1 : -1
+      raw = u < 0.13 ? 1 : -1
+      break
     case SAMPLE_HOLD:
-      return hash(Math.floor(phase * 4))
+      raw = hash(Math.floor(phase * 4))
+      break
     case NOISE:
-      return hash(Math.floor(phase * 64))
+      raw = hash(Math.floor(phase * 64))
+      break
     case RANDOM: {
       const i = Math.floor(phase * 4)
       const f = phase * 4 - i
       const s = (1 - Math.cos(Math.PI * f)) / 2
-      return hash(i) * (1 - s) + hash(i + 1) * s
+      raw = hash(i) * (1 - s) + hash(i + 1) * s
+      break
     }
     case STEP: {
       const count = Math.max(2, Math.min(64, Math.round(get(`${p}steps`))))
@@ -152,13 +173,17 @@ export function lfoAt(patch: Patch, lfo: number, c: number, valueOf?: ParamValue
       // Smooth (0..127) glides from one step into the next over that share of the step.
       const glide = Math.max(0, Math.min(1, get(`${p}smooth`) / 127))
       const f = pos - i
-      if (glide <= 0 || f < 1 - glide) return at(i)
-      const g = (f - (1 - glide)) / glide
-      return at(i) + (at(i + 1) - at(i)) * g
+      if (glide <= 0 || f < 1 - glide) raw = at(i)
+      else {
+        const g = (f - (1 - glide)) / glide
+        raw = at(i) + (at(i + 1) - at(i)) * g
+      }
+      break
     }
     default:
-      return 0
+      raw = 0
   }
+  return quantizeLfoValue(raw, get(`${p}quantize`))
 }
 
 /** The LFO's level as 0..1 of full depth (lfoNlevel 0..1024). */
@@ -283,11 +308,12 @@ export function lfoShape(patch: Patch, lfo: number, valueOf?: ParamValueFn): Lfo
     if (t < delay) return 0
     return fade > 0 ? Math.min(1, (t - delay) / fade) : 1
   }
-  const yAt = (t: number): number => {
+  const yAt = (t: number, forceEnd = false): number => {
     if (t < delay) return 0.5
-    // One-Shot runs its cycle in real time and then holds the value it ended on; otherwise
-    // past the cycle cap the drawn cycles are squeezed into the window rather than dropped.
-    const c = oneShot ? Math.min((t - delay) * hz, 1 - 1e-6) : ((t - delay) / active) * cycles
+    // One-Shot runs its cycle in real time and then returns to its initial value (phase 0);
+    // otherwise past the cycle cap the drawn cycles are squeezed into the window rather than dropped.
+    const rawC = (t - delay) * hz
+    const c = oneShot ? (forceEnd ? 1 - 1e-6 : rawC >= 1 ? 0 : rawC) : ((t - delay) / active) * cycles
     return 0.5 + 0.5 * level * envelope(t) * lfoAt(patch, lfo, c, get)
   }
 
@@ -296,12 +322,14 @@ export function lfoShape(patch: Patch, lfo: number, valueOf?: ParamValueFn): Lfo
   if (oneShot) {
     for (let i = 0; i <= N; i++) {
       const t = delay + (i / N) * period
-      points.push({ x: t / window, y: yAt(t) })
+      points.push({ x: t / window, y: yAt(t, i === N) })
     }
-    // After the cycle the held value only changes with the Fade In (a straight ramp), so
-    // the fade's end and the window's end draw the rest exactly.
+    // After the cycle finishes, the LFO returns to its initial value (phase 0).
+    const endT = delay + period
+    points.push({ x: endT / window, y: yAt(endT) })
+    // After the cycle the held initial value only changes with Fade In (a straight ramp).
     const fadeEnd = delay + fade
-    if (fadeEnd > delay + period + 1e-9 && fadeEnd < window) points.push({ x: fadeEnd / window, y: yAt(fadeEnd) })
+    if (fadeEnd > endT + 1e-9 && fadeEnd < window) points.push({ x: fadeEnd / window, y: yAt(fadeEnd) })
     points.push({ x: 1, y: yAt(window) })
   } else {
     for (let i = 0; i <= N; i++) {

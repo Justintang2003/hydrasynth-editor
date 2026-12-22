@@ -238,11 +238,14 @@ function LfoCard({ n, patch, onDetail }: { n: number; patch: Patch; onDetail: (i
       </div>
       <div className="dash-lfo-top">
         <P k={`lfo${n}wave`} label="Wave" />
+        <P k={`lfo${n}ratesync${sync}`} label="Rate" />
         <P k={`lfo${n}bpmsync`} label="Sync" />
+        <P k={`lfo${n}trigsync`} label="Trig" />
       </div>
       <div className="dash-lfo-bot">
-        <P k={`lfo${n}ratesync${sync}`} label="Rate" />
-        <P k={`lfo${n}trigsync`} label="Trig" />
+        <P k={`lfo${n}delaysync${sync}`} label="Delay" />
+        <P k={`lfo${n}fadeinsync${sync}`} label="Fade" />
+        <P k={`lfo${n}phase`} label="Phase" />
         <P k={`lfo${n}level`} label="Lvl" />
       </div>
     </div>
@@ -932,6 +935,56 @@ export function Dashboard({
       return `Macro ${m}`
     }
   }
+  const shortMacroName = (raw: string, maxLen = 8): string => {
+    const cleaned = raw.trim().replace(/[\s\-_]+$/, '')
+    if (!cleaned) return raw
+    if (cleaned.length <= maxLen) return cleaned
+
+    const ABBR: Record<string, string> = {
+      attack: 'Atk', decay: 'Dec', sustain: 'Sus', release: 'Rel',
+      cutoff: 'Cut', filter: 'Flt', resonance: 'Res', drive: 'Drv',
+      chorus: 'Cho', delay: 'Dly', reverb: 'Rev', flanger: 'Flg',
+      phaser: 'Phs', tremolo: 'Trem', vibrato: 'Vib', darken: 'Dark',
+      bright: 'Brt', stretch: 'Str', rhythm: 'Rhy', blur: 'Blr',
+      scan: 'Scn', rate: 'Rt', speed: 'Spd', depth: 'Dpt',
+      amount: 'Amt', level: 'Lvl', volume: 'Vol', pitch: 'Pch',
+      octave: 'Oct', feedback: 'Fbk', morph: 'Mrp', wave: 'Wv',
+      width: 'Wid', detune: 'Det', glide: 'Gld', stereo: 'St',
+      distortion: 'Dst', balance: 'Bal', center: 'Ctr', shimmer: 'Shm',
+      macro: 'M', modulate: 'Mod', modulation: 'Mod', bend: 'Bnd',
+    }
+    const splitTokens = (s: string) =>
+      s
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+        .split(/[\s\-_/]+/)
+        .filter(Boolean)
+
+    const tokens = splitTokens(cleaned)
+    const abbrTokens = tokens.map((t) => {
+      const hit = ABBR[t.toLowerCase()]
+      if (!hit) return t
+      return t === t.toUpperCase() ? hit.toUpperCase() : hit
+    })
+
+    // 1. Try abbreviated tokens joined with space.
+    const spaced = abbrTokens.join(' ')
+    if (spaced.length <= maxLen) return spaced
+
+    // 2. Try abbreviated tokens joined tightly (no spaces).
+    const tight = abbrTokens.join('')
+    if (tight.length <= maxLen) return tight
+
+    // 3. Compress longer tokens by dropping interior vowels, keeping budget fair across tokens.
+    const budget = Math.max(2, Math.floor(maxLen / Math.max(1, tokens.length)))
+    const compressed = abbrTokens.map((t) => {
+      if (t.length <= budget) return t
+      const noVowel = t[0] + t.slice(1).replace(/[aeiouAEIOU]/g, '')
+      return (noVowel.length >= 2 ? noVowel : t).slice(0, budget)
+    })
+    const joined = compressed.join('')
+    return (joined.length <= maxLen ? joined : tight).slice(0, maxLen)
+  }
 
   return (
     <div className="dash" ref={rootRef} onPointerLeave={() => clearModHover()}>
@@ -1087,7 +1140,7 @@ export function Dashboard({
                 onPointerLeave={() => clearModHoverSource(`macro:${m}`)}
                 onPointerDown={(e) => startModDrag(e, { kind: 'macro', id: m, label: macroName(m) })}
               >
-                <P k={`macro${m}panelvalue`} label={macroName(m)} />
+                <P k={`macro${m}panelvalue`} label={shortMacroName(macroName(m))} />
               </div>
             ))}
           </div>

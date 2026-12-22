@@ -10,7 +10,8 @@
 //   - Mod matrix routes, macro assignments, and the filters' built-in Env 1 / LFO 1 amounts
 //     and keytrack are summed into one normalized offset per parameter.
 import { choicesOf, formatValue } from '../params/display'
-import { param, type Patch } from '../params/patch'
+import { PARAM_BY_KEY, param, type Patch } from '../params/patch'
+import { curveAt, envelopeShape, lfoDelaySeconds, lfoFadeSeconds, lfoRateHz, quantizeLfoValue } from '../ui/shapes'
 import { DESTINATION_KEYS, MACROS, MACRO_SLOTS, MATRIX_ROUTES } from '../ui/modDestinations'
 import { onLiveMidi, type LiveMidiMsg } from '../midi/maxBridge'
 import { useEditor } from './store'
@@ -25,6 +26,12 @@ interface EnvState {
   phase: EnvPhase
   level: number
   from: number
+  /** Level the current attack starts from (0 normally, or current level with Reset off). */
+  attackFrom: number
+  /** Completed loops of the attack/hold/decay cycle (Loop). */
+  loopCount: number
+  /** Playhead x (0..1) where Release started, so early release never teleports. */
+  releaseFromX: number
   t: number
 }
 interface EnvSpec {
@@ -34,12 +41,26 @@ interface EnvSpec {
   decay: number
   release: number
   sustain: number
+  atkCurve: number
+  decCurve: number
+  relCurve: number
+  quantize: number
+  legato: boolean
+  reset: boolean
+  loop: number
+  trigSrcs: number[]
 }
 
-const envStates: EnvState[] = Array.from({ length: 5 }, () => ({ phase: 'idle', level: 0, from: 0, t: 0 }))
+const envStates: EnvState[] = Array.from({ length: 5 }, () => ({
+  phase: 'idle', level: 0, from: 0, attackFrom: 0, loopCount: 0, releaseFromX: 0, t: 0,
+}))
 const envVals = new Float32Array(5)
 const lfoPhase = new Float32Array(5)
 const lfoVals = new Float32Array(5)
+const lfoElapsed = new Float32Array(5)
+const lfoRunning = [false, false, false, false, false]
+/** Index of the step held in One-Shot = Step mode (-1 before the first trigger). */
+const lfoStepIndex = new Float32Array(5).fill(-1)
 
 const held = new Set<number>()
 let sustainPedal = false
@@ -111,7 +132,55 @@ function envSpec(patch: Patch, i: number): EnvSpec {
     decay: sec('decay'),
     release: sec('release'),
     sustain: Math.max(0, Math.min(1, patch.get(`${p}sustain`) / 1024)),
+    atkCurve: patch.get(`${p}atkcurve`),
+    decCurve: patch.get(`${p}deccurve`),
+    relCurve: patch.get(`${p}relcurve`),
+    quantize: patch.get(`${p}quantize`),
+    legato: patch.get(`${p}legato`) !== 0,
+    reset: patch.get(`${p}reset`) !== 0,
+    loop: Math.max(0, Math.min(50, Math.round(patch.get(`${p}loop`) || 0))),
+    trigSrcs: [1, 2, 3, 4].map((k) => envTrigSrc(patch, i, k)),
   }
+}
+
+const quantizeEnv = (v: number, q: number) => (q > 0 ? quantizeLfoValue(v * 2 - 1, q) * 0.5 + 0.5 : v)
+
+/** Env 2's Trigger Source 1 is hard-wired to Note On and has no patch parameter. */
+function envTrigSrc(patch: Patch, envIndex: number, k: number): number {
+  const key = `env${envIndex + 1}trigsrc${k}`
+  if (!PARAM_BY_KEY.has(key)) return envIndex === 1 && k === 1 ? 1 : 0
+  return Math.round(patch.get(key) || 0)
+}
+
+/** Progress (0..1) through the envelope's current stage at `elapsed` seconds into it. */
+function envStageProgress(phase: EnvPhase, elapsed: number, spec: EnvSpec): number {
+  if (phase === 'idle') return 0
+  if (phase === 'sustain') return 1 - Math.exp(-Math.max(0, elapsed) / 0.8)
+  const dur =
+    phase === 'delay' ? spec.delay
+    : phase === 'attack' ? spec.attack
+    : phase === 'hold' ? spec.hold
+    : phase === 'decay' ? spec.decay
+    : spec.release
+  return dur > 0 ? Math.max(0, Math.min(1, elapsed / dur)) : 1
+}
+
+/** Normalized x (0..1) of the playhead within the drawn envelope stage. */
+function envStageX(patch: Patch, envIndex: number, phase: EnvPhase, progress: number): number {
+  if (phase === 'idle') return 0
+  const { marks } = envelopeShape(patch, envIndex + 1)
+  const pair: Record<string, [number, number]> = {
+    delay: [0, 1],
+    attack: [1, 2],
+    hold: [2, 3],
+    decay: [3, 4],
+    sustain: [4, 5],
+    release: [5, 6],
+  }
+  const p = pair[phase]
+  if (!p) return 0
+  const f = Math.max(0, Math.min(1, progress))
+  return marks[p[0]] + (marks[p[1]] - marks[p[0]]) * f
 }
 
 // ---------- envelopes ----------
@@ -138,13 +207,13 @@ function advanceEnv(st: EnvState, spec: EnvSpec, now: number): number {
         st.phase = 'hold'
         continue
       }
-      st.level = el / spec.attack
-      return st.level
+      st.level = st.attackFrom + (1 - st.attackFrom) * curveAt(el / spec.attack, spec.atkCurve)
+      return quantizeEnv(st.level, spec.quantize)
     }
     if (st.phase === 'hold') {
       if (el < spec.hold) {
         st.level = 1
-        return 1
+        return quantizeEnv(1, spec.quantize)
       }
       st.t += spec.hold
       st.phase = 'decay'
@@ -153,18 +222,26 @@ function advanceEnv(st: EnvState, spec: EnvSpec, now: number): number {
     if (st.phase === 'decay') {
       if (spec.decay <= 0 || el >= spec.decay) {
         st.t += Math.max(0, spec.decay)
+        if (spec.loop > 0) {
+          st.loopCount++
+          const target = spec.loop >= 50 ? Infinity : spec.loop + 1
+          if (st.loopCount < target) {
+            st.phase = 'attack'
+            st.attackFrom = 0
+            st.level = 0
+            continue
+          }
+        }
         st.level = spec.sustain
         st.phase = 'sustain'
         continue
       }
-      const x = el / spec.decay
-      const k = (Math.exp(-5 * x) - Math.exp(-5)) / (1 - Math.exp(-5))
-      st.level = spec.sustain + (1 - spec.sustain) * k
-      return st.level
+      st.level = 1 + (spec.sustain - 1) * curveAt(el / spec.decay, spec.decCurve)
+      return quantizeEnv(st.level, spec.quantize)
     }
     if (st.phase === 'sustain') {
       st.level = spec.sustain
-      return st.level
+      return quantizeEnv(st.level, spec.quantize)
     }
     // release
     if (spec.release <= 0 || el >= spec.release) {
@@ -172,30 +249,65 @@ function advanceEnv(st: EnvState, spec: EnvSpec, now: number): number {
       st.level = 0
       return 0
     }
-    const x = el / spec.release
-    st.level = st.from * ((Math.exp(-5 * x) - Math.exp(-5)) / (1 - Math.exp(-5)))
-    return st.level
+    st.level = st.from * (1 - curveAt(el / spec.release, spec.relCurve))
+    return quantizeEnv(st.level, spec.quantize)
   }
-  return st.level
+  return quantizeEnv(st.level, spec.quantize)
 }
 
-function triggerEnvs(patch: Patch, now: number) {
-  for (let i = 0; i < 5; i++) {
-    const spec = envSpec(patch, i)
-    advanceEnv(envStates[i], spec, now)
-    envStates[i].phase = 'delay'
-    envStates[i].level = 0
-    envStates[i].from = 0
-    envStates[i].t = now
+function triggerEnv(patch: Patch, i: number, now: number, fresh = true) {
+  const p = `env${i + 1}`
+  const st = envStates[i]
+  // Legato: a new note while another is still held does not retrigger an active envelope.
+  if (fresh && patch.get(`${p}legato`) !== 0) {
+    if (st.phase !== 'idle' && st.phase !== 'release') return
   }
+  const spec = envSpec(patch, i)
+  const current = advanceEnv(st, spec, now)
+  const idle = st.phase === 'idle'
+  // Reset On: attack always starts from 0. Reset Off: starts from the current level.
+  const fromZero = spec.reset || idle || st.phase === 'release'
+  st.phase = 'delay'
+  st.t = now
+  st.loopCount = 0
+  st.releaseFromX = 0
+  st.attackFrom = fromZero ? 0 : Math.max(0, Math.min(1, current))
+  st.level = st.attackFrom
+  st.from = 0
+}
+
+function triggerEnvsBySource(patch: Patch, source: number, now: number, fresh = true) {
+  for (let i = 0; i < 5; i++) {
+    const p = `env${i + 1}`
+    let hit = false
+    for (let k = 1; k <= 4; k++) {
+      if (envTrigSrc(patch, i, k) === source) hit = true
+    }
+    if (hit) triggerEnv(patch, i, now, fresh)
+  }
+}
+
+function envGateControlled(patch: Patch, i: number): boolean {
+  for (let k = 1; k <= 4; k++) {
+    const src = envTrigSrc(patch, i, k)
+    if (src === 1 || src === 9) return true // Note On or Sustain
+  }
+  return false
 }
 
 function releaseEnvs(patch: Patch, now: number) {
   for (let i = 0; i < 5; i++) {
     const st = envStates[i]
     if (st.phase === 'idle') continue
-    const level = advanceEnv(st, envSpec(patch, i), now)
+    if (!envGateControlled(patch, i)) continue
+    const spec = envSpec(patch, i)
+    // Freeze where the playhead currently sits so Release continues from there.
+    const prevPhase = st.phase
+    const prevProgress = envStageProgress(prevPhase, Math.max(0, now - st.t), spec)
+    const fromX = envStageX(patch, i, prevPhase, prevProgress)
+    const level = advanceEnv(st, spec, now)
     st.phase = 'release'
+    st.releaseFromX = fromX
     st.from = level
     st.level = level
     st.t = now
@@ -208,25 +320,34 @@ function hash(n: number): number {
   return (x - Math.floor(x)) * 2 - 1
 }
 
-function lfoSpec(patch: Patch, i: number) {
-  const p = `lfo${i + 1}`
-  const syncOn = !!patch.get(`${p}bpmsync`)
-  const rateKey = `${p}ratesync${syncOn ? 'on' : 'off'}`
-  const rateStr = formatValue(param(rateKey), patch.get(rateKey)).trim()
-  let hz: number
-  if (syncOn) {
-    const sec = parseDivisionSeconds(rateStr, 'lfo')
-    hz = sec > 0 ? 1 / sec : 1
-  } else {
-    const v = parseFloat(rateStr)
-    hz = Number.isFinite(v) && v > 0 ? v : 1
-  }
+function lfoSpec(patch: Patch, i: number, useLive = false) {
+  const lfo = i + 1
+  const p = `lfo${lfo}`
+  // Use previous tick's snapshot deltas when reading live-modulated LFO parameters so
+  // modulating Rate/Level/Phase/Delay/FadeIn/Smooth/Quantize drives the engine too.
+  const get = useLive
+    ? (key: string) => liveParamValue(key, patch.get(key), snapshot.get(key) ?? 0)
+    : (key: string) => patch.get(key)
+  const hz = Math.max(0.01, Math.min(60, lfoRateHz(patch, lfo, get)))
+  const period = 1 / hz
+  const delay = Math.max(0, lfoDelaySeconds(patch, lfo, get))
+  const fadeIn = Math.max(0, lfoFadeSeconds(patch, lfo, get))
+  const oneShotMode = Math.round(get(`${p}oneshot`))
+  const oneShot = oneShotMode !== 0
   return {
-    hz: Math.max(0.01, Math.min(60, hz)),
-    wave: patch.get(`${p}wave`),
-    level: Math.max(0, Math.min(1, patch.get(`${p}level`) / 1024)),
-    phase: Math.max(0, Math.min(1, (patch.get(`${p}phase`) || 0) / 360)),
-    steps: Math.max(2, Math.min(64, patch.get(`${p}steps`) || 16)),
+    hz,
+    period,
+    delay,
+    fadeIn,
+    oneShot,
+    oneShotMode,
+    window: oneShot ? delay + fadeIn + 2 * period : Math.max(2, period, delay + fadeIn + period),
+    wave: Math.round(get(`${p}wave`)),
+    level: Math.max(0, Math.min(1, get(`${p}level`) / 1024)),
+    phase: Math.max(0, Math.min(1, (get(`${p}phase`) || 0) / 360)),
+    steps: Math.max(2, Math.min(64, Math.round(get(`${p}steps`) || 16))),
+    smooth: Math.max(0, Math.min(1, get(`${p}smooth`) / 127)),
+    quantize: Math.round(get(`${p}quantize`)),
   }
 }
 
@@ -266,14 +387,24 @@ function lfoValue(patch: Patch, i: number, cycles: number, spec: ReturnType<type
       v = hash(Math.floor(cyc) + i * 29) * 0.65 + hash(Math.floor(cyc * 4) + i * 31) * 0.35
       break
     case 10: {
-      // Step sequencer
-      const idx = Math.min(spec.steps - 1, Math.floor(p * spec.steps))
-      const raw = patch.get(`lfo${i + 1}step${idx + 1}`)
-      v = Math.max(-1, Math.min(1, (raw - 512) / 512))
+      // Step sequencer (matches shapes.ts smooth glide between adjacent steps)
+      const count = spec.steps
+      const at = (sIdx: number) => {
+        const raw = patch.get(`lfo${i + 1}step${(((sIdx % count) + count) % count) + 1}`)
+        return Math.max(-1, Math.min(1, (raw - 512) / 512))
+      }
+      const pos = p * count
+      const idx = Math.floor(pos)
+      const f = pos - idx
+      if (spec.smooth <= 0 || f < 1 - spec.smooth) v = at(idx)
+      else {
+        const g = (f - (1 - spec.smooth)) / spec.smooth
+        v = at(idx) + (at(idx + 1) - at(idx)) * g
+      }
       break
     }
   }
-  return v * spec.level
+  return quantizeLfoValue(v, spec.quantize) * spec.level
 }
 
 // ---------- sources ----------
@@ -310,48 +441,66 @@ function sourceValue(src: number): number {
 
 /** Normalized (full-parameter-range) live modulation delta for every modulated param. */
 function computeDeltas(patch: Patch): Map<string, number> {
-  const out = new Map<string, number>()
+  // Run 3 fixed-point passes so chained routes propagate cleanly without double-counting:
+  // e.g. Macro -> Matrix depth -> another Matrix depth -> target param, regardless of slot order.
+  let prev = new Map<string, number>()
+  let out = new Map<string, number>()
+
+  for (let pass = 0; pass < 3; pass++) {
+    out = new Map<string, number>()
+    const add = (key: string, v: number) => {
+      if (!Number.isFinite(v) || Math.abs(v) < 1e-6) return
+      out.set(key, (out.get(key) ?? 0) + v)
+    }
+
+    // 1. Mod matrix routes: effective depth (base + previous pass delta, norm -1..1) * source value
+    for (let r = 1; r <= MATRIX_ROUTES; r++) {
+      const src = patch.get(`modmatrix${r}modsource`)
+      const dest = patch.get(`modmatrix${r}modtarget`)
+      if (!src || !dest) continue
+      const baseDepth = (patch.get(`modmatrix${r}depth`) - 512) / 512
+      const depthDelta = prev.get(`modmatrix${r}depth`) ?? 0
+      const depth = Math.max(-1, Math.min(1, baseDepth + depthDelta * 2))
+      if (Math.abs(depth) < 1e-4) continue
+      const sv = sourceValue(src)
+      if (!sv) continue
+      const val = depth * sv
+      for (const key of DESTINATION_KEYS[dest] ?? []) add(key, val)
+    }
+
+    // 2. Macro assignments (the macro's own value may be modulated by a matrix route)
+    for (let m = 1; m <= MACROS; m++) {
+      const base = patch.get(`macro${m}panelvalue`) / 1024
+      const mv = Math.max(0, Math.min(1, base + (prev.get(`macro${m}panelvalue`) ?? 0)))
+      for (let s = 1; s <= MACRO_SLOTS; s++) {
+        const dest = patch.get(`macro${m}target${s}`)
+        if (!dest) continue
+        const depth = (patch.get(`macro${m}depth${s}`) - 512) / 512
+        if (Math.abs(depth) < 1e-4) continue
+        const val = depth * mv
+        for (const key of DESTINATION_KEYS[dest] ?? []) add(key, val)
+      }
+    }
+
+    prev = out
+  }
+
   const add = (key: string, v: number) => {
     if (!Number.isFinite(v) || Math.abs(v) < 1e-6) return
     out.set(key, (out.get(key) ?? 0) + v)
-  }
-
-  // 1. Mod matrix routes: depth (norm -1..1) * source value
-  for (let r = 1; r <= MATRIX_ROUTES; r++) {
-    const src = patch.get(`modmatrix${r}modsource`)
-    const dest = patch.get(`modmatrix${r}modtarget`)
-    if (!src || !dest) continue
-    const depth = (patch.get(`modmatrix${r}depth`) - 512) / 512
-    if (Math.abs(depth) < 1e-4) continue
-    const sv = sourceValue(src)
-    if (!sv) continue
-    const val = depth * sv
-    for (const key of DESTINATION_KEYS[dest] ?? []) add(key, val)
-  }
-
-  // 2. Macro assignments (the macro's own value may be modulated by a matrix route above)
-  for (let m = 1; m <= MACROS; m++) {
-    const base = patch.get(`macro${m}panelvalue`) / 1024
-    const mv = Math.max(0, Math.min(1, base + (out.get(`macro${m}panelvalue`) ?? 0)))
-    for (let s = 1; s <= MACRO_SLOTS; s++) {
-      const dest = patch.get(`macro${m}target${s}`)
-      if (!dest) continue
-      const depth = (patch.get(`macro${m}depth${s}`) - 512) / 512
-      if (Math.abs(depth) < 1e-4) continue
-      const val = depth * mv
-      for (const key of DESTINATION_KEYS[dest] ?? []) add(key, val)
-    }
   }
 
   // 3. Built-in filter modulation: Env 1 amount / LFO 1 amount (each +-64 display units =
   //    half the 0..128 cutoff range) and keytrack (+-200%, 1 cutoff unit = 1 semitone).
   for (let f = 1; f <= 2; f++) {
     const cut = `filter${f}cutoff`
-    const envAmt = ((patch.get(`filter${f}env1amount`) - 512) / 512) * 0.5
+    // These built-in amounts can themselves be modulated by macros/matrix routes.
+    const effective = (key: string) => liveParamValue(key, patch.get(key), out.get(key) ?? 0)
+    const envAmt = ((effective(`filter${f}env1amount`) - 512) / 512) * 0.5
     add(cut, envAmt * envVals[0])
-    const lfoAmt = ((patch.get(`filter${f}lfo1amount`) - 512) / 512) * 0.5
+    const lfoAmt = ((effective(`filter${f}lfo1amount`) - 512) / 512) * 0.5
     add(cut, lfoAmt * lfoVals[0])
-    const kt = ((patch.get(`filter${f}keytrack`) - 512) / 512) * 2
+    const kt = ((effective(`filter${f}keytrack`) - 512) / 512) * 2
     add(cut, ((focusNote - 60) * kt) / 128)
   }
   return out
@@ -371,11 +520,70 @@ function tick(nowSec: number) {
   const dt = lastTick === null ? 0 : Math.max(0, Math.min(0.25, nowSec - lastTick))
   lastTick = nowSec
 
+  let visualChanged = false
   for (let i = 0; i < 5; i++) {
-    const spec = lfoSpec(patch, i)
-    lfoPhase[i] += dt * spec.hz
-    lfoVals[i] = lfoValue(patch, i, lfoPhase[i], spec)
+    const spec = lfoSpec(patch, i, true)
+    const trigSync = patch.get(`lfo${i + 1}trigsync`) // 0=Poly, 1=Single, 2=Off (free-run)
+    const stepMode = spec.oneShotMode === 2 && spec.wave === 10
+    if (stepMode) {
+      const steps = spec.steps
+      if (trigSync === 2 && dt > 0) {
+        // Free-running Step One-Shot advances one step per cycle in real time.
+        lfoElapsed[i] += dt
+        const idx = ((Math.floor(lfoElapsed[i] * spec.hz) % steps) + steps) % steps
+        lfoStepIndex[i] = idx
+        lfoPhase[i] = idx / steps
+        visualChanged = true
+      } else if (lfoStepIndex[i] < 0) {
+        lfoStepIndex[i] = 0
+        lfoPhase[i] = 0
+      }
+      const idx = ((Math.round(lfoStepIndex[i]) % steps) + steps) % steps
+      const raw = patch.get(`lfo${i + 1}step${idx + 1}`)
+      const stepVal = Math.max(-1, Math.min(1, (raw - 512) / 512))
+      lfoVals[i] = quantizeLfoValue(stepVal, spec.quantize) * spec.level
+    } else {
+      const shouldRun = trigSync === 2 || lfoRunning[i]
+      const prevPhase = lfoPhase[i]
+      if (shouldRun && dt > 0) {
+        if (trigSync !== 2 || spec.oneShot) {
+          lfoElapsed[i] = spec.oneShot ? Math.min(spec.window, lfoElapsed[i] + dt) : lfoElapsed[i] + dt
+        }
+        const inDelay = (trigSync !== 2 || spec.oneShot) && spec.delay > 0 && lfoElapsed[i] < spec.delay
+        if (!inDelay && spec.hz > 0) {
+          if (spec.oneShot) {
+            // One-Shot plays a single cycle [0..1) and then returns to its initial value (phase 0).
+            const rawCycle = (lfoElapsed[i] - spec.delay) * spec.hz
+            const next = rawCycle >= 1 ? 0 : Math.max(0, rawCycle)
+            if (next !== lfoPhase[i]) visualChanged = true
+            lfoPhase[i] = next
+          } else {
+            lfoPhase[i] += dt * spec.hz
+            visualChanged = true
+          }
+        } else {
+          visualChanged = true
+        }
+      }
+      // Rising edge (cycle wrap) can trigger envelopes with Trigger Source = LFO 1..5.
+      if (!spec.oneShot && Math.floor(lfoPhase[i]) > Math.floor(prevPhase)) {
+        triggerEnvsBySource(patch, 2 + i, nowSec, true)
+      }
+      const inDelay = (trigSync !== 2 || spec.oneShot) && spec.delay > 0 && lfoElapsed[i] < spec.delay
+      if (inDelay) {
+        lfoVals[i] = 0
+      } else {
+        const fadeEnv =
+          (trigSync !== 2 || spec.oneShot) && spec.fadeIn > 0
+            ? Math.max(0, Math.min(1, (lfoElapsed[i] - spec.delay) / spec.fadeIn))
+            : 1
+        const cycle = spec.oneShot ? Math.min(1 - 1e-6, lfoPhase[i]) : lfoPhase[i]
+        lfoVals[i] = lfoValue(patch, i, cycle, spec) * fadeEnv
+      }
+    }
+    const prevEnv = envVals[i]
     envVals[i] = advanceEnv(envStates[i], envSpec(patch, i), nowSec)
+    if (Math.abs(envVals[i] - prevEnv) > 0.002) visualChanged = true
   }
 
   const raw = computeDeltas(patch)
@@ -395,6 +603,8 @@ function tick(nowSec: number) {
   }
   if (changed) {
     snapshot = next
+    emit()
+  } else if (visualChanged && listeners.size > 0) {
     emit()
   }
 }
@@ -453,16 +663,112 @@ export function getLiveSourceValue(src: number): number {
   return sourceValue(src)
 }
 
+/** Current live phase, value [-1..1], running state, and delay/fadeIn/oneShot timing of LFO `index` (0..4). */
+export function getLfoLiveState(index: number): {
+  phase: number
+  value: number
+  running: boolean
+  elapsed: number
+  delay: number
+  fadeIn: number
+  oneShot: boolean
+  window: number
+} {
+  const patch = useEditor.getState().sync?.patch
+  const trigSync = patch ? patch.get(`lfo${index + 1}trigsync`) : 2
+  const spec = patch ? lfoSpec(patch, index, true) : { delay: 0, fadeIn: 0, oneShot: false, window: 2 }
+  const stepMode =
+    !!patch &&
+    Math.round(patch.get(`lfo${index + 1}oneshot`) || 0) === 2 &&
+    Math.round(patch.get(`lfo${index + 1}wave`) || 0) === 10
+  const oneShot = spec.oneShot && !stepMode
+  const running = trigSync === 2 || !!lfoRunning[index]
+  const raw = lfoPhase[index] ?? 0
+  return {
+    phase: oneShot ? Math.max(0, Math.min(1, raw)) : ((raw % 1) + 1) % 1,
+    value: lfoVals[index] ?? 0,
+    running,
+    elapsed: trigSync === 2 && !oneShot ? spec.delay : lfoElapsed[index] ?? 0,
+    delay: trigSync === 2 && !oneShot ? 0 : spec.delay,
+    fadeIn: trigSync === 2 && !oneShot ? 0 : spec.fadeIn,
+    oneShot,
+    window: spec.window,
+  }
+}
+
+/** Current live phase, level [0..1], stage progress (0..1), and playhead x (0..1) of Envelope `index` (0..4). */
+export function getEnvLiveState(index: number): { phase: EnvPhase; level: number; progress: number; playhead: number } {
+  const st = envStates[index]
+  if (!st) return { phase: 'idle', level: 0, progress: 0, playhead: 0 }
+  const patch = useEditor.getState().sync?.patch
+  let progress = 0
+  let playhead = 0
+  if (patch && st.phase !== 'idle') {
+    const spec = envSpec(patch, index)
+    const el = Math.max(0, engineNow() - st.t)
+    progress = envStageProgress(st.phase, el, spec)
+    if (st.phase === 'release') {
+      // Continue from wherever Release began to the end of the drawn envelope.
+      const { marks } = envelopeShape(patch, index + 1)
+      const endX = marks[6] ?? 1
+      playhead = st.releaseFromX + (endX - st.releaseFromX) * progress
+    } else if (st.phase === 'sustain') {
+      // Glide once across the drawn sustain segment and asymptotically settle at its end:
+      // starts seamlessly where decay ends (progress 0), never loops, never jumps.
+      playhead = envStageX(patch, index, st.phase, progress)
+    } else {
+      playhead = envStageX(patch, index, st.phase, progress)
+    }
+  }
+  return {
+    phase: st.phase,
+    level: st.level,
+    progress: Math.max(0, Math.min(1, progress)),
+    playhead: Math.max(0, Math.min(1, playhead)),
+  }
+}
+
 export { subscribeLiveMod }
 
 // ---------- live MIDI from the Max device ----------
-function triggerGate() {
+function triggerGate(freshGate = true) {
   const patch = useEditor.getState().sync?.patch
-  if (patch) triggerEnvs(patch, engineNow())
+  if (!patch) return
+  const now = engineNow()
+  triggerEnvsBySource(patch, 1, now, freshGate)
+  for (let i = 0; i < 5; i++) {
+    const p = `lfo${i + 1}`
+    const trigSync = patch.get(`${p}trigsync`) // 0=Poly, 1=Single, 2=Off
+    const oneShotMode = Math.round(patch.get(`${p}oneshot`) || 0)
+    const wave = Math.round(patch.get(`${p}wave`) || 0)
+    // One-Shot = Step: each trigger advances one step of the Step wave and holds it.
+    if (oneShotMode === 2 && wave === 10 && trigSync !== 2) {
+      const steps = Math.max(2, Math.min(64, Math.round(patch.get(`${p}steps`) || 16)))
+      const next = lfoStepIndex[i] < 0 ? 0 : (Math.floor(lfoStepIndex[i]) + 1) % steps
+      lfoStepIndex[i] = next
+      lfoPhase[i] = next / steps
+      lfoRunning[i] = true
+      continue
+    }
+    if (trigSync === 0) {
+      lfoPhase[i] = 0
+      lfoElapsed[i] = 0
+      lfoRunning[i] = true
+    } else if (trigSync === 1) {
+      if (freshGate) {
+        lfoPhase[i] = 0
+        lfoElapsed[i] = 0
+      }
+      lfoRunning[i] = true
+    }
+  }
 }
 function releaseGate() {
   const patch = useEditor.getState().sync?.patch
   if (patch) releaseEnvs(patch, engineNow())
+  for (let i = 0; i < 5; i++) {
+    lfoRunning[i] = false
+  }
 }
 
 function handleLiveMidi(msg: LiveMidiMsg) {
@@ -477,11 +783,12 @@ function handleLiveMidi(msg: LiveMidiMsg) {
       lastOffVel = 0
       if (held.size === 0 && !sustainPedal) releaseGate()
     } else {
+      const wasHeld = held.size > 0 || sustainPedal
       held.add(pitch)
       focusNote = pitch
       // A newly played note becomes the focus; its poly AT starts at 0 until pressure arrives.
       noteState.set(pitch, { vel: Math.min(1, vel / 127), polyAt: 0 })
-      triggerGate()
+      triggerGate(!wasHeld)
     }
   } else if (msg.kind === 'cc') {
     const num = Math.max(0, Math.min(127, msg.a))
@@ -491,6 +798,10 @@ function handleLiveMidi(msg: LiveMidiMsg) {
       const down = val >= 64
       const was = sustainPedal
       sustainPedal = down
+      if (down && !was) {
+        const patch = useEditor.getState().sync?.patch
+        if (patch) triggerEnvsBySource(patch, 9, engineNow(), true)
+      }
       if (was && !down && held.size === 0) releaseGate()
     } else if (num === 123) {
       held.clear()
@@ -530,10 +841,13 @@ export const __liveModTest = {
   handleLiveMidi,
   reset() {
     snapshot = new Map()
-    for (const st of envStates) Object.assign(st, { phase: 'idle', level: 0, from: 0, t: 0 })
+    for (const st of envStates) Object.assign(st, { phase: 'idle', level: 0, from: 0, attackFrom: 0, loopCount: 0, releaseFromX: 0, t: 0 })
     envVals.fill(0)
     lfoVals.fill(0)
     lfoPhase.fill(0)
+    lfoElapsed.fill(0)
+    lfoStepIndex.fill(-1)
+    lfoRunning.fill(false)
     held.clear()
     noteState.clear()
     sustainPedal = false

@@ -7,6 +7,25 @@ import { CategoryPicker } from './CategoryPicker'
 import { ModulationTooltip, isDepthDragActive, modulationLabel, snapToCenter, useModulations } from './Modulation'
 import { getLiveDelta, subscribeLiveMod } from './liveMod'
 import { getUiScale, toUiPoint, toUiRect, uiViewport } from './uiScale'
+import { DESTINATION_KEYS } from '../ui/modDestinations'
+
+/** Maps a target choice id to the Mod Matrix slot number (1..32) if it targets "Matrix N Depth". */
+function targetToMatrixSlot(destId: number): number | null {
+  const keys = DESTINATION_KEYS[destId]
+  if (!keys || keys.length !== 1) return null
+  const m = /^modmatrix(\d+)depth$/.exec(keys[0])
+  return m ? Number(m[1]) : null
+}
+
+/** Maps a Mod Matrix slot number (1..32) back to its target choice id for "Matrix N Depth". */
+const MATRIX_SLOT_TO_TARGET = new Map<number, number>()
+DESTINATION_KEYS.forEach((keys, id) => {
+  if (!keys || keys.length !== 1) return
+  const m = /^modmatrix(\d+)depth$/.exec(keys[0])
+  if (m) MATRIX_SLOT_TO_TARGET.set(Number(m[1]), id)
+})
+
+type TraceRole = 'self' | 'upstream' | 'downstream' | null
 
 const SLOT_COUNT = 32
 const CENTER_DEPTH = 512
@@ -122,16 +141,26 @@ function MatrixCell({
   targetIdx,
   sourceIdx,
   depth,
+  muted,
+  traceRole,
+  dimmed,
+  onHoverSlot,
   onCreate,
   onChangeDepth,
+  onToggleMute,
   onClear,
 }: {
   slot: number | null
   targetIdx: number
   sourceIdx: number
   depth: number
+  muted: boolean
+  traceRole: TraceRole
+  dimmed: boolean
+  onHoverSlot: (slot: number | null) => void
   onCreate: (target: number, source: number) => void
   onChangeDepth: (slot: number, depth: number) => void
+  onToggleMute: (slot: number, currentDepth: number) => void
   onClear: (slot: number) => void
 }) {
   const depthDef = useMemo(() => param(`modmatrix${slot ?? 1}depth`), [slot])
@@ -241,6 +270,7 @@ function MatrixCell({
   const livePct = Math.min(100, Math.abs(liveNorm) * 100)
   const livePos = liveNorm >= 0
   const showLive = hasMods && Math.abs(liveDelta) > 0.0009
+  const liveLabel = formatValue(depthDef, Math.round(liveRaw))
 
   // One corner ring per modulating layer (matrix top-left in cyan, macro top-right in violet),
   // exactly like the rings on a modulated dial: drag vertically to change that depth, double-click to zero.
@@ -291,11 +321,24 @@ function MatrixCell({
     },
   })
 
+  const traceCls =
+    traceRole === 'upstream'
+      ? 'wt-cell--trace-up'
+      : traceRole === 'downstream'
+        ? 'wt-cell--trace-down'
+        : traceRole === 'self'
+          ? 'wt-cell--trace-self'
+          : dimmed
+            ? 'wt-cell--dim'
+            : ''
+
   return (
     <div
       ref={cellRef}
-      className={`wt-cell wt-cell--active ${isPos ? 'wt-cell--pos' : 'wt-cell--neg'} ${hasMods ? 'wt-cell--modulated' : ''}`}
+      className={`wt-cell wt-cell--active ${isPos ? 'wt-cell--pos' : 'wt-cell--neg'} ${hasMods ? 'wt-cell--modulated' : ''} ${muted ? 'wt-cell--muted' : ''} ${traceCls}`}
       title={`Slot ${slot}: drag vertically to edit depth (Shift = fine), double-click to reset to 0, right-click for modulation`}
+      onMouseEnter={() => onHoverSlot(slot)}
+      onMouseLeave={() => onHoverSlot(null)}
       onContextMenu={(e) => {
         // Same modulation menu as the knobs on the overview: who modulates this route's depth
         // (click an entry to jump to it), or add another route / macro onto it.
@@ -329,7 +372,7 @@ function MatrixCell({
         if (e.button !== 0) return
         if ((e.target as HTMLElement).closest('.mod-tip')) return
         hideTip()
-        if ((e.target as HTMLElement).closest('.wt-cell__clear, .wt-mod-ring')) return
+        if ((e.target as HTMLElement).closest('.wt-cell__clear, .wt-cell__mute, .wt-mod-ring')) return
         e.currentTarget.setPointerCapture(e.pointerId)
         beginGesture()
         dragRef.current = { startY: e.clientY, startVal: depth, slot }
@@ -379,6 +422,7 @@ function MatrixCell({
       )}
       <span className="wt-cell__val">{label}</span>
       <span className="wt-cell__slot">#{slot}</span>
+      {showLive && <span className="wt-cell__live-val">→ {liveLabel}</span>}
       {(macroMod || matrixMod) && (
         <div className="wt-mod-rings">
           {macroMod && (
@@ -410,6 +454,17 @@ function MatrixCell({
       )}
       <button
         type="button"
+        className={`wt-cell__mute${muted ? ' is-muted' : ''}`}
+        title={muted ? `Unmute slot ${slot} (restore depth)` : `Mute slot ${slot} (temporary 0)`}
+        onClick={(e) => {
+          e.stopPropagation()
+          onToggleMute(slot, depth)
+        }}
+      >
+        M
+      </button>
+      <button
+        type="button"
         className="wt-cell__clear"
         title={`Clear slot ${slot}`}
         onClick={(e) => {
@@ -431,6 +486,8 @@ export function ModMatrixView() {
   const clearRoute = useEditor((s) => s.clearRoute)
 
   const [showList, setShowList] = useState(false)
+  const [hoveredSlot, setHoveredSlot] = useState<number | null>(null)
+  const [mutedDepths, setMutedDepths] = useState<Record<number, number>>({})
   const [addTarget, setAddTarget] = useState(1)
   const [addSource, setAddSource] = useState(1)
   const [pinnedSources, setPinnedSources] = useState<number[]>(() => loadPinned().sources)
@@ -542,6 +599,92 @@ export function ModMatrixView() {
 
   const slotsWithSource = (id: number) => activeSlots.filter((s) => s.src === id)
   const slotsWithTarget = (id: number) => activeSlots.filter((s) => s.tgt === id)
+
+  // Trace upstream (routes modulating this slot's depth) & downstream (slot targeted by this route).
+  const { traceUpstream, traceDownstream } = useMemo(() => {
+    const upstream = new Set<number>()
+    const downstream = new Set<number>()
+    if (hoveredSlot === null) return { traceUpstream: upstream, traceDownstream: downstream }
+
+    const bySlot = new Map(activeSlots.map((s) => [s.n, s]))
+    // Upstream BFS: any active route targeting "Matrix X Depth"
+    const upQueue = [hoveredSlot]
+    while (upQueue.length) {
+      const cur = upQueue.shift()!
+      for (const s of activeSlots) {
+        if (targetToMatrixSlot(s.tgt) === cur && s.n !== hoveredSlot && !upstream.has(s.n)) {
+          upstream.add(s.n)
+          upQueue.push(s.n)
+        }
+      }
+    }
+    // Downstream BFS: follow target -> Matrix Y Depth
+    const downQueue = [hoveredSlot]
+    while (downQueue.length) {
+      const cur = downQueue.shift()!
+      const route = bySlot.get(cur)
+      if (!route) continue
+      const nextSlot = targetToMatrixSlot(route.tgt)
+      if (nextSlot !== null && bySlot.has(nextSlot) && nextSlot !== hoveredSlot && !downstream.has(nextSlot)) {
+        downstream.add(nextSlot)
+        downQueue.push(nextSlot)
+      }
+    }
+    return { traceUpstream: upstream, traceDownstream: downstream }
+  }, [hoveredSlot, activeSlots])
+  const traceActive = hoveredSlot !== null && (traceUpstream.size > 0 || traceDownstream.size > 0)
+
+  const handleToggleMute = (slot: number, currentDepth: number) => {
+    if (slot in mutedDepths) {
+      const restore = mutedDepths[slot]
+      setMutedDepths((prev) => {
+        const next = { ...prev }
+        delete next[slot]
+        return next
+      })
+      set(`modmatrix${slot}depth`, restore)
+    } else {
+      setMutedDepths((prev) => ({ ...prev, [slot]: currentDepth }))
+      set(`modmatrix${slot}depth`, CENTER_DEPTH)
+    }
+  }
+
+  const hasGaps = activeSlots.some((s, idx) => s.n !== idx + 1)
+
+  const handleCompact = () => {
+    if (!hasGaps || !patch) return
+    const remap = new Map<number, number>()
+    activeSlots.forEach((s, idx) => remap.set(s.n, idx + 1))
+
+    // Capture full remapped routes before clearing/rewriting.
+    const packed = activeSlots.map((s, idx) => {
+      const oldTargetSlot = targetToMatrixSlot(s.tgt)
+      const newTargetSlot = oldTargetSlot !== null ? remap.get(oldTargetSlot) : undefined
+      const remappedTgt =
+        newTargetSlot !== undefined ? (MATRIX_SLOT_TO_TARGET.get(newTargetSlot) ?? s.tgt) : s.tgt
+      return {
+        n: idx + 1,
+        src: s.src,
+        tgt: remappedTgt,
+        depth: s.depth,
+      }
+    })
+
+    grouped('Compact Mod Matrix', () => {
+      for (const r of packed) {
+        set(`modmatrix${r.n}modsource`, r.src)
+        set(`modmatrix${r.n}modtarget`, r.tgt)
+        set(`modmatrix${r.n}depth`, r.depth)
+      }
+      for (let i = packed.length + 1; i <= SLOT_COUNT; i++) {
+        set(`modmatrix${i}modsource`, 0)
+        set(`modmatrix${i}modtarget`, 0)
+        set(`modmatrix${i}depth`, CENTER_DEPTH)
+      }
+    })
+    setMutedDepths({})
+    setHoveredSlot(null)
+  }
 
   // Pinning placeholders is view-only (no patch edits, no undo).
   const pinId = (kind: 'source' | 'target', id: number) => {
@@ -683,6 +826,15 @@ export function ModMatrixView() {
           <button
             type="button"
             className="wt-btn"
+            disabled={!hasGaps}
+            title="Pack active routes into slots 1..N (automatically updates Matrix N Depth links; one Undo step)"
+            onClick={handleCompact}
+          >
+            Compact
+          </button>
+          <button
+            type="button"
+            className="wt-btn"
             aria-pressed={showList}
             onClick={() => setShowList((v) => !v)}
           >
@@ -754,16 +906,51 @@ export function ModMatrixView() {
                   </th>
                   {sourceIds.map((srcId) => {
                     const hit = cellMap.get(`${tgtId}:${srcId}`)
+                    const slotNum = hit?.n ?? null
+                    const traceRole: TraceRole =
+                      slotNum !== null && hoveredSlot !== null
+                        ? slotNum === hoveredSlot
+                          ? 'self'
+                          : traceUpstream.has(slotNum)
+                            ? 'upstream'
+                            : traceDownstream.has(slotNum)
+                              ? 'downstream'
+                              : null
+                        : null
+                    const dimmed = slotNum !== null && traceActive && traceRole === null
                     return (
                       <td key={srcId} className={tgtId === highlightTarget && srcId === highlightSource ? 'wt-td--highlight' : ''}>
                         <MatrixCell
-                          slot={hit?.n ?? null}
+                          slot={slotNum}
                           targetIdx={tgtId}
                           sourceIdx={srcId}
                           depth={hit?.depth ?? CENTER_DEPTH}
+                          muted={slotNum !== null && slotNum in mutedDepths}
+                          traceRole={traceRole}
+                          dimmed={dimmed}
+                          onHoverSlot={setHoveredSlot}
                           onCreate={handleCreate}
-                          onChangeDepth={(slot, d) => set(`modmatrix${slot}depth`, d)}
-                          onClear={handleClear}
+                          onChangeDepth={(slot, d) => {
+                            if (slot in mutedDepths) {
+                              setMutedDepths((prev) => {
+                                const next = { ...prev }
+                                delete next[slot]
+                                return next
+                              })
+                            }
+                            set(`modmatrix${slot}depth`, d)
+                          }}
+                          onToggleMute={handleToggleMute}
+                          onClear={(slot) => {
+                            if (slot in mutedDepths) {
+                              setMutedDepths((prev) => {
+                                const next = { ...prev }
+                                delete next[slot]
+                                return next
+                              })
+                            }
+                            handleClear(slot)
+                          }}
                         />
                       </td>
                     )

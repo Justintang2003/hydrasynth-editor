@@ -205,7 +205,7 @@ describe('shapes for the display', () => {
     expect(lfoShape(p, 1).start.y).toBeCloseTo(0)
   })
 
-  it('draws One-Shot as one cycle, then holds the value it ended on', () => {
+  it('draws One-Shot as one cycle, then returns to the initial value', () => {
     const p = lfo()
     p.set('lfo1wave', 2) // Saw Up: -1 up to +1 over one cycle
     const loop = lfoShape(p, 1)
@@ -216,11 +216,25 @@ describe('shapes for the display', () => {
     expect(once.oneShot).toBe(true)
     expect(once.cycles).toBe(1)
     expect(once.window).toBeCloseTo(2)
-    expect(once.points.filter((q) => q.x > 0.5001).every((q) => q.y > 0.99)).toBe(true) // held at +1
-    expect(once.points.some((q) => q.x < 0.5 && q.y < 0.2)).toBe(true) // the single cycle is drawn
+    expect(once.points.filter((q) => q.x > 0.5001).every((q) => q.y < 0.01)).toBe(true) // returned to initial -1
+    expect(once.points.some((q) => q.x <= 0.5 && q.y > 0.95)).toBe(true) // the single cycle reaches +1
     p.set('lfo1ratesyncoff', 608) // 4 Hz: one cycle plus an equal hold, 0.5 s
     expect(lfoShape(p, 1).window).toBeCloseTo(0.5)
     p.set('lfo1oneshot', 2) // Step
     expect(lfoShape(p, 1).oneShot).toBe(true)
+  })
+
+  it('quantizes LFO output into discrete staircase levels', () => {
+    const p = lfo()
+    p.set('lfo1wave', 2) // Saw Up
+    p.set('lfo1quantize', 8) // 3 levels: -1, 0, +1 -> y in {0, 0.5, 1}
+    const q3 = lfoShape(p, 1)
+    const ys3 = q3.points.map((pt) => Number(pt.y.toFixed(2)))
+    expect(ys3.every((y) => y === 0 || y === 0.5 || y === 1)).toBe(true)
+    expect(new Set(ys3).size).toBe(3)
+    p.set('lfo1quantize', 7) // 5 levels: y in {0, 0.25, 0.5, 0.75, 1}
+    const q5 = lfoShape(p, 1)
+    const ys5 = q5.points.map((pt) => Number(pt.y.toFixed(2)))
+    expect(new Set(ys5).size).toBe(5)
   })
 })

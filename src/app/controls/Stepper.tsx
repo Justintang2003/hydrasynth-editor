@@ -12,11 +12,13 @@ export function Stepper({
   paramKey,
   showName,
   className,
+  onContextMenu,
   children,
 }: {
   paramKey: string
   showName?: boolean
   className?: string
+  onContextMenu?: (e: React.MouseEvent) => void
   children: React.ReactNode
 }) {
   const def = param(paramKey)
@@ -35,6 +37,7 @@ export function Stepper({
       aria-valuemax={def.max}
       aria-valuenow={value}
       aria-valuetext={formatValue(def, value)}
+      onContextMenu={onContextMenu}
       onPointerDown={(e) => {
         e.currentTarget.setPointerCapture(e.pointerId)
         beginGesture()
