@@ -66,6 +66,8 @@ export interface StripMetaSnapshot {
 const stripListeners = new Set<(msg: StripCommand) => void>()
 export type LiveMidiMsg = { kind: 'note' | 'polyat' | 'cc' | 'at' | 'bend'; a: number; b: number }
 const liveMidiListeners = new Set<(msg: LiveMidiMsg) => void>()
+const tempoListeners = new Set<(bpm: number) => void>()
+let lastTempo: number | null = null
 const metaCacheListeners = new Set<(data: unknown) => void>()
 let pendingMetaCache: PatchMetaCacheWire | null = null
 let metaCacheTimer: number | null = null
@@ -105,6 +107,12 @@ function ensureSocket(): WebSocket | null {
         if (kind === 'note' || kind === 'polyat' || kind === 'cc' || kind === 'at' || kind === 'bend') {
           const ev: LiveMidiMsg = { kind, a: Number(msg.a) || 0, b: Number(msg.b) || 0 }
           for (const l of liveMidiListeners) l(ev)
+        }
+      } else if (msg.type === 'tempo') {
+        const bpm = Number(msg.bpm)
+        if (Number.isFinite(bpm) && bpm >= 1 && bpm <= 1000) {
+          lastTempo = bpm
+          for (const l of tempoListeners) l(bpm)
         }
       } else if (msg.type === 'meta_cache') {
         for (const l of metaCacheListeners) l(msg.data)
@@ -223,6 +231,14 @@ export function onLiveMidi(listener: (msg: LiveMidiMsg) => void): () => void {
   ensureSocket()
   liveMidiListeners.add(listener)
   return () => liveMidiListeners.delete(listener)
+}
+
+/** Live's project tempo forwarded by the Max for Live bridge (called immediately if known). */
+export function onLiveTempo(listener: (bpm: number) => void): () => void {
+  ensureSocket()
+  tempoListeners.add(listener)
+  if (lastTempo !== null) listener(lastTempo)
+  return () => tempoListeners.delete(listener)
 }
 
 export function sendStripState(patchName: string, slotLabel: string, macroNames: string[], norms: number[]) {

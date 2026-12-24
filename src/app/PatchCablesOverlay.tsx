@@ -5,6 +5,7 @@ import { BUILTIN_MOD_SOURCES } from './Modulation'
 import { getLiveSourceValue, subscribeLiveMod } from './liveMod'
 import type { ModHoverState } from './modHover'
 import { getUiScale } from './uiScale'
+import { isMotionActive, useMotionState } from './motionPrefs'
 
 export type PatchingCategory = 'modulation' | 'macros' | 'expression'
 export const ALL_PATCHING_CATEGORIES: PatchingCategory[] = ['modulation', 'macros', 'expression']
@@ -30,6 +31,9 @@ interface CableSpec {
   y2: number
   /** Slight curve offset so parallel cables between the same pair fan apart. */
   spread: number
+  /** Source / destination DOM elements, for highlighting cables of a hovered card. */
+  sourceEl?: HTMLElement
+  destEl?: Element
 }
 
 const MATRIX_POS_PALETTE = ['#3be8ff', '#4fd8ff', '#2ee6c5', '#55b8ff', '#6cf0e2', '#38c9e8']
@@ -107,7 +111,7 @@ function computeCables(
     destEls.set(k, el.querySelector('.dial svg') ?? el)
   })
 
-  const raw: Omit<CableSpec, 'x1' | 'y1' | 'x2' | 'y2' | 'spread'>[] = []
+  const raw: Omit<CableSpec, 'x1' | 'y1' | 'x2' | 'y2' | 'spread' | 'sourceEl' | 'destEl'>[] = []
   const mods = modulations(patch)
   for (const [destKey, list] of mods) {
     if (!destEls.has(destKey)) continue
@@ -202,7 +206,7 @@ function computeCables(
     const idx = pairSeen.get(k) ?? 0
     pairSeen.set(k, idx + 1)
     const spread = total > 1 ? idx - (total - 1) / 2 : 0
-    return { ...c, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, spread }
+    return { ...c, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, spread, sourceEl: sEl, destEl: dEl }
   })
 
   return { width, height, cables }
@@ -222,6 +226,12 @@ export function PatchCablesOverlay({
   filter?: PatchingFilter
 }) {
   const svgRef = useRef<SVGSVGElement>(null)
+  const motionState = useMotionState()
+  const cableLiveOn = isMotionActive(motionState, 'cableLive')
+  const [hoverInfo, setHoverInfo] = useState<{ card: Element | null; sourceEl: HTMLElement | null }>({
+    card: null,
+    sourceEl: null,
+  })
   const [layout, setLayout] = useState<{ width: number; height: number; cables: CableSpec[] }>({
     width: 0,
     height: 0,
@@ -244,10 +254,42 @@ export function PatchCablesOverlay({
     }
   }, [rootRef, patch, revision, filter])
 
+  // Hovering a module card focuses its cables; over an individual source element (e.g. an
+  // Expressive Sources chip or a macro knob) focus only that source's cables immediately.
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    let lastCard: Element | null = null
+    let lastSource: HTMLElement | null = null
+    const onMove = (e: PointerEvent) => {
+      const target = e.target as Element | null
+      const card = target?.closest?.('.dash-card') ?? null
+      const sourceEl = (target?.closest?.('[data-mod-source]') as HTMLElement | null) ?? null
+      if (card === lastCard && sourceEl === lastSource) return
+      lastCard = card
+      lastSource = sourceEl
+      setHoverInfo({ card, sourceEl })
+    }
+    const onLeave = () => {
+      if (!lastCard && !lastSource) return
+      lastCard = null
+      lastSource = null
+      setHoverInfo({ card: null, sourceEl: null })
+    }
+    root.addEventListener('pointermove', onMove)
+    root.addEventListener('pointerleave', onLeave)
+    return () => {
+      root.removeEventListener('pointermove', onMove)
+      root.removeEventListener('pointerleave', onLeave)
+    }
+  }, [rootRef])
+
   // Live breathing brightness: modulate cable opacity/glow straight on the SVG DOM at ~20 Hz.
   useEffect(() => {
     if (!layout.cables.length) return
-    const stopLive = subscribeLiveMod(() => {})
+    const reduce = motionState.prefs.followSystem && motionState.systemReduce
+    const liveOn = motionState.prefs.enabled && !reduce && motionState.prefs.cableLive
+    const stopLive = liveOn ? subscribeLiveMod(() => {}) : () => {}
     const paint = () => {
       const svg = svgRef.current
       if (!svg) return
@@ -256,11 +298,13 @@ export function PatchCablesOverlay({
         const c = layout.cables[Number(g.dataset.cableIdx)]
         if (!c) return
         let live = 0
-        if (c.macroNum !== undefined) {
-          live = Math.abs(patch.get(`macro${c.macroNum}panelvalue`) / 1024)
-        } else if (c.liveSourceId !== undefined) {
-          const raw = getLiveSourceValue(c.liveSourceId)
-          live = Number.isFinite(raw) ? Math.min(1, Math.abs(raw)) : 0
+        if (liveOn) {
+          if (c.macroNum !== undefined) {
+            live = Math.abs(patch.get(`macro${c.macroNum}panelvalue`) / 1024)
+          } else if (c.liveSourceId !== undefined) {
+            const raw = getLiveSourceValue(c.liveSourceId)
+            live = Number.isFinite(raw) ? Math.min(1, Math.abs(raw)) : 0
+          }
         }
         const amt = Math.abs(c.norm)
         const boost = live * (0.28 + 0.35 * amt)
@@ -271,36 +315,56 @@ export function PatchCablesOverlay({
       })
     }
     paint()
+    if (!liveOn) return
     const timer = window.setInterval(paint, 50)
     return () => {
       window.clearInterval(timer)
       stopLive()
     }
-  }, [layout.cables, patch])
+  }, [layout.cables, patch, motionState])
 
   if (!layout.width || !layout.height || !layout.cables.length) return null
 
-  const hasHover = Boolean(hover.source || hover.destination)
+  const cardFocus =
+    hoverInfo.card &&
+    !hoverInfo.card.classList.contains('dash-expr-card') &&
+    !hoverInfo.card.classList.contains('dash-macro-card')
+      ? hoverInfo.card
+      : null
+  const hasHover = Boolean(hover.source || hover.destination || hoverInfo.sourceEl || cardFocus)
   const hoverTokens = hover.source ? new Set(hover.source.split(/\s+/).filter(Boolean)) : null
   const hoverDests = hover.source ? new Set(destinationKeysForSourceTokens(patch, [...hoverTokens!])) : null
 
   const isFocused = (c: CableSpec): boolean => {
-    if (!hasHover) return false
-    if (hover.destination && c.destKey === hover.destination) return true
-    if (hoverTokens && hoverTokens.has(c.sourceToken)) return true
-    if (hoverDests && hoverDests.has(c.destKey) && hoverTokens && hoverTokens.has(c.sourceToken)) return true
+    // A specific source element under the pointer (expression chip, macro knob, source title)
+    // wins and highlights exactly its own cables, immediately.
+    if (hoverInfo.sourceEl) {
+      if (c.sourceEl === hoverInfo.sourceEl) return true
+      if (hoverTokens && hoverTokens.has(c.sourceToken)) return true
+      return false
+    }
+    if (hover.source || hover.destination) {
+      if (hover.destination && c.destKey === hover.destination) return true
+      if (hoverTokens && hoverTokens.has(c.sourceToken)) return true
+      if (hoverDests && hoverDests.has(c.destKey) && hoverTokens && hoverTokens.has(c.sourceToken)) return true
+      return false
+    }
+    if (cardFocus && ((c.sourceEl && cardFocus.contains(c.sourceEl)) || (c.destEl && cardFocus.contains(c.destEl)))) {
+      return true
+    }
     return false
   }
 
   return (
-    <svg
-      ref={svgRef}
-      className={`patch-cables${hasHover ? ' has-hover' : ''}`}
-      width={layout.width}
-      height={layout.height}
-      viewBox={`0 0 ${layout.width} ${layout.height}`}
-      aria-hidden="true"
-    >
+    <>
+      <svg
+        ref={svgRef}
+        className={`patch-cables${hasHover ? ' has-hover' : ''}`}
+        width={layout.width}
+        height={layout.height}
+        viewBox={`0 0 ${layout.width} ${layout.height}`}
+        aria-hidden="true"
+      >
       {layout.cables.map((c, idx) => {
         const amt = Math.abs(c.norm)
         const focused = isFocused(c)
@@ -319,6 +383,7 @@ export function PatchCablesOverlay({
               '--cable-opacity': String(baseOpacity.toFixed(3)),
               '--cable-width': `${baseWidth.toFixed(2)}px`,
               '--cable-dur': `${duration}s`,
+              '--node-delay': `${(idx % 7) * -0.35}s`,
             } as React.CSSProperties}
           >
             <path className="patch-cable__line" d={d} />
@@ -327,6 +392,7 @@ export function PatchCablesOverlay({
           </g>
         )
       })}
-    </svg>
+      </svg>
+    </>
   )
 }

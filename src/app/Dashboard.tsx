@@ -5,12 +5,16 @@ import { useEditor } from './store'
 import { startModDrag, startModDragDirect, startModPick, type DragSource } from './modDrag'
 import { clearModHover, clearModHoverSource, getModHover, setModHoverSource, subscribeModHover } from './modHover'
 import { destinationKeysForSourceTokens, sourceTokensForDestination } from '../ui/modDestinations'
-import { getLiveSourceValue, subscribeLiveMod } from './liveMod'
+import { getLiveDelta, getLiveSourceValue, liveParamValue, subscribeLiveMod } from './liveMod'
 import { ScopeCard } from './ScopeCard'
-import { choicesOf } from '../params/display'
+import { choicesOf, formatValue } from '../params/display'
+import { cutoffHz } from '../ui/filterResponse'
 import { PARAM_BY_KEY, param, type Patch } from '../params/patch'
 import { isMaxJweb, onExpressivePrefs, sendExpressivePrefs } from '../midi/maxBridge'
 import { ALL_PATCHING_CATEGORIES, PatchCablesOverlay, type PatchingFilter } from './PatchCablesOverlay'
+import { WaveContextMenu } from './WavePicker'
+import { toUiRect } from './uiScale'
+import { isMotionActive, useMotionState } from './motionPrefs'
 
 function usePatch(): Patch | null {
   useEditor((s) => s.sync?.revision)
@@ -67,11 +71,29 @@ function CardHead({
   )
 }
 
-function P({ k, label }: { k: string; label?: string }) {
-  return <ParamControl paramKey={k} label={label} />
+function P({
+  k,
+  label,
+  onContextMenu,
+}: {
+  k: string
+  label?: string
+  onContextMenu?: (e: React.MouseEvent) => void
+}) {
+  return <ParamControl paramKey={k} label={label} onContextMenu={onContextMenu} />
 }
 
-function OscRow({ n, patch, onDetail }: { n: 1 | 2; patch: Patch; onDetail: (id: string) => void }) {
+function OscRow({
+  n,
+  patch,
+  onDetail,
+  onWaveContext,
+}: {
+  n: 1 | 2
+  patch: Patch
+  onDetail: (id: string) => void
+  onWaveContext: (e: React.MouseEvent, key: string) => void
+}) {
   const m1 = n === 1 ? 1 : 3
   const m2 = n === 1 ? 2 : 4
   const scanMode = patch.get(`osc${n}mode`) === 1
@@ -89,7 +111,7 @@ function OscRow({ n, patch, onDetail }: { n: 1 | 2; patch: Patch; onDetail: (id:
         </div>
         <div className="osc-knobs">
           <div className={`osc-dim ${scanMode ? 'is-dim' : ''}`} title={scanMode ? 'Wave is active in Single mode' : undefined}>
-            <P k={`osc${n}type`} label="Wave" />
+            <P k={`osc${n}type`} label="Wave" onContextMenu={(e) => onWaveContext(e, `osc${n}type`)} />
           </div>
           <P k={`osc${n}semi`} label="Semi" />
           <P k={`osc${n}cent`} label="Cent" />
@@ -174,11 +196,39 @@ function FxCard({ side, patch, onDetail }: { side: 'pre' | 'post'; patch: Patch;
 /** Compact FILTER card (ENV-card sized): live response plot + mini knobs; the filter type is
  *  a compact dropdown in the card header. The plot shares its row with vertically stacked
  *  Vel Env / Keytrack knobs on the right, keeping the original plot height. */
+/** Live cutoff frequency / resonance readout shown between the FILTER title and its graph. */
+function FilterReadout({ n }: { n: 1 | 2 }) {
+  const patch = usePatch()
+  const motionState = useMotionState()
+  const liveOn = isMotionActive(motionState, 'filterLive')
+  useSyncExternalStore(subscribeLiveMod, () => {
+    if (!patch) return ''
+    return `${getLiveDelta(`filter${n}cutoff`).toFixed(4)}:${getLiveDelta(`filter${n}resonance`).toFixed(4)}`
+  })
+  if (!patch) return null
+  const f = `filter${n}`
+  const cutoff = liveOn ? liveParamValue(`${f}cutoff`, patch.get(`${f}cutoff`)) : patch.get(`${f}cutoff`)
+  const resonance = liveOn ? liveParamValue(`${f}resonance`, patch.get(`${f}resonance`)) : patch.get(`${f}resonance`)
+  const hz = cutoffHz(cutoff)
+  const hzLabel = hz >= 1000 ? `${(hz / 1000).toFixed(2)} kHz` : `${Math.round(hz)} Hz`
+  const resLabel = formatValue(param(`${f}resonance`), Math.round(resonance))
+  return (
+    <div className="dash-flt-readout" title="Live cutoff frequency and resonance">
+      <span className="dash-flt-readout__label">CUTOFF</span>
+      <span className="dash-flt-readout__value">{hzLabel}</span>
+      <span className="dash-flt-readout__sep" aria-hidden="true" />
+      <span className="dash-flt-readout__label">RES</span>
+      <span className="dash-flt-readout__value">{resLabel}</span>
+    </div>
+  )
+}
+
 function FilterCard({ n, onDetail }: { n: 1 | 2; onDetail: (id: string) => void }) {
   const p = `filter${n}`
   return (
     <div className="dash-card dash-flt-card">
       <CardHead title={`FILTER ${n}`} moduleId={p} onDetail={onDetail} right={<P k={`${p}type`} label="" />} />
+      <FilterReadout n={n} />
       <div className="dash-flt-main">
         <div className="dash-plot dash-plot--flt">
           <ModuleDisplay module={p} />
@@ -437,8 +487,16 @@ function exprGridStyle(count: number): React.CSSProperties {
 
 /** Live activity dot per chip: how strongly the source is currently moving (0…1). Values are
  *  painted straight onto the chips at 20 Hz, so the live MIDI traffic never re-renders React. */
-function useLiveDots(ref: React.RefObject<HTMLDivElement | null>, key?: string | number) {
+function useLiveDots(ref: React.RefObject<HTMLDivElement | null>, key?: string | number, liveAllowed = true) {
   useEffect(() => {
+    if (!liveAllowed) {
+      ref.current?.querySelectorAll<HTMLElement>('.mod-src-chip').forEach((chip) => {
+        chip.dataset.liveKey = '0'
+        chip.dataset.sign = 'pos'
+        chip.style.setProperty('--lv', '0')
+      })
+      return
+    }
     const stopLive = subscribeLiveMod(() => {})
     const paint = () => {
       const chips = ref.current?.querySelectorAll<HTMLElement>('.mod-src-chip')
@@ -460,7 +518,7 @@ function useLiveDots(ref: React.RefObject<HTMLDivElement | null>, key?: string |
       window.clearInterval(timer)
       stopLive()
     }
-  }, [ref, key])
+  }, [ref, key, liveAllowed])
 }
 
 function ExpressiveSourcesDialog({
@@ -685,6 +743,8 @@ function ExpressiveSourcesDialog({
  *  starts the same click-a-target mode from the keyboard. */
 function ExpressiveSourcesCard() {
   const gridRef = useRef<HTMLDivElement | null>(null)
+  const motionState = useMotionState()
+  const liveAllowed = isMotionActive(motionState, 'sourceDots')
   const patchOrigin = useEditor((s) => s.sync?.origin ?? s.lastSlot)
   const patchName = useEditor((s) => {
     void s.sync?.revision
@@ -785,7 +845,7 @@ function ExpressiveSourcesCard() {
     return [...builtins, ...custom]
   }, [prefs])
 
-  useLiveDots(gridRef, visibleSources.map((s) => s.id).join(','))
+  useLiveDots(gridRef, visibleSources.map((s) => s.id).join(','), liveAllowed)
 
   return (
     <div className="dash-card dash-expr-card">
@@ -860,6 +920,106 @@ function ExpressiveSourcesCard() {
   )
 }
 
+/** Tiny illustrative arpeggio pattern: notes as piano-roll bars on an octave grid. */
+function ArpDiagram({ patch }: { patch: Patch }) {
+  const enabled = patch.get('arpenable') !== 0
+  const mode = Math.round(patch.get('arpmode')) // 0 Up, 1 Down, 2/3 Up-Down, 4 Order, 5 Random, 6 Chord, 7 Phrase
+  const octaves = Math.max(1, Math.min(6, Math.round(patch.get('arpoctave'))))
+  const gate = Math.max(5, Math.min(100, patch.get('arpgate'))) / 100
+  const ratchet = Math.max(0, patch.get('arpratchet'))
+  const chance = Math.max(0, Math.min(100, patch.get('arpchance'))) / 100
+  const swing = Math.max(50, Math.min(75, patch.get('arpswing')))
+  const lengthRaw = Math.round(patch.get('arplength'))
+  const steps = lengthRaw > 0 ? Math.min(12, lengthRaw) : 8
+  const W = 120
+  const H = 32
+  const x0 = 4
+  const x1 = W - 4
+  const yTop = 4
+  const yBot = H - 5
+  const chord = [0, 4, 7, 11]
+  const notes: number[] = []
+  for (let o = 0; o < octaves; o++) for (const c of chord) notes.push(o * 12 + c)
+  const maxPitch = Math.max(1, (octaves - 1) * 12 + 11)
+  const n = notes.length
+  const rand = (i: number, salt = 0) => {
+    const v = Math.sin((i + 1) * 12.9898 + salt * 78.233) * 43758.5453
+    return v - Math.floor(v)
+  }
+  const noteIndexAt = (i: number): number | number[] => {
+    if (mode === 6) return notes.map((_, idx) => idx)
+    if (mode === 5) return Math.floor(rand(i, 1) * n) % n
+    if (mode === 4) {
+      const perm = [0, 2, 1, 3]
+      const base = Math.floor(i / 4) * 4
+      return Math.min(n - 1, base + perm[i % 4])
+    }
+    if (mode === 7) return Math.round(((Math.sin(i * 1.15 + 0.6) * 0.5 + 0.5) * (n - 1)))
+    if (mode === 0) return i % n
+    if (mode === 1) return (n - 1) - (i % n)
+    const period = Math.max(1, 2 * n - 2)
+    const k = i % period
+    return k < n ? k : period - k
+  }
+  const spacing = (x1 - x0) / steps
+  const swingOffset = ((swing - 50) / 25) * spacing * 0.18
+  const barW = Math.max(1.4, spacing * (0.32 + 0.45 * gate) - 0.8)
+  const sub = 1 + Math.min(3, Math.round((ratchet / 127) * 3))
+  const bars: JSX.Element[] = []
+  for (let i = 0; i < steps; i++) {
+    const idx = noteIndexAt(i)
+    const indices = Array.isArray(idx) ? idx : [idx]
+    const stepOpacity = chance >= 1 || rand(i, 3) <= chance ? 0.92 : 0.24
+    const bx = x0 + i * spacing + (i % 2 === 1 ? swingOffset : 0) + 0.3
+    const availW = Math.max(1, Math.min(barW, x1 - bx))
+    for (const ni of indices) {
+      const pitch = notes[Math.max(0, Math.min(n - 1, ni))] ?? 0
+      const y = yBot - (pitch / maxPitch) * (yBot - yTop)
+      const subW = Math.max(0.45, (availW - (sub - 1) * 0.45) / sub)
+      for (let r = 0; r < sub; r++) {
+        bars.push(
+          <rect
+            key={`${i}-${ni}-${r}`}
+            x={bx + r * (subW + 0.45)}
+            y={y - (indices.length > 4 ? 0.6 : 0.9)}
+            width={subW}
+            height={indices.length > 4 ? 1.2 : 1.8}
+            rx="0.6"
+            className="arp-diagram__bar"
+            opacity={stepOpacity * (mode === 6 ? 0.8 : 1)}
+          />,
+        )
+      }
+    }
+  }
+  return (
+    <svg
+      className={`arp-diagram${enabled ? '' : ' is-off'}`}
+      viewBox={`0 0 ${W} ${H}`}
+      preserveAspectRatio="none"
+      aria-label="Arpeggiator pattern preview"
+      role="img"
+    >
+      {[0, 0.5, 1].map((f) => (
+        <line
+          key={f}
+          x1={x0}
+          x2={x1}
+          y1={yTop + (yBot - yTop) * f}
+          y2={yTop + (yBot - yTop) * f}
+          className="arp-diagram__grid"
+        />
+      ))}
+      {bars}
+      {!enabled && (
+        <text x={x1 - 2} y={11} textAnchor="end" className="arp-diagram__off">
+          OFF
+        </text>
+      )}
+    </svg>
+  )
+}
+
 export function Dashboard({
   onDetail,
   showPatching = false,
@@ -873,6 +1033,14 @@ export function Dashboard({
   const revision = useEditor((s) => s.sync?.revision)
   const rootRef = useRef<HTMLDivElement>(null)
   const hover = useSyncExternalStore(subscribeModHover, getModHover)
+  const set = useEditor((s) => s.set)
+  const [waveMenu, setWaveMenu] = useState<{ key: string; rect: { left: number; top: number; bottom: number } } | null>(null)
+  const openWaveContext = (e: React.MouseEvent, key: string) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const r = toUiRect((e.currentTarget as HTMLElement).getBoundingClientRect())
+    setWaveMenu({ key, rect: { left: r.left, top: r.top, bottom: r.bottom } })
+  }
 
   // Paint the related controls when a source or destination is hovered; DOM classes avoid
   // re-rendering every control on the overview.
@@ -992,8 +1160,8 @@ export function Dashboard({
       <div className="dash-main">
         {/* LEFT COLUMN: OSC 1-3 + MUT 1-4 + NOISE + RING */}
         <div className="dash-col-left">
-          <OscRow n={1} patch={patch} onDetail={onDetail} />
-          <OscRow n={2} patch={patch} onDetail={onDetail} />
+          <OscRow n={1} patch={patch} onDetail={onDetail} onWaveContext={openWaveContext} />
+          <OscRow n={2} patch={patch} onDetail={onDetail} onWaveContext={openWaveContext} />
 
           <section className="dash-osc-row dash-osc-row--3">
             <div className="dash-card dash-osc-card">
@@ -1006,7 +1174,7 @@ export function Dashboard({
                 <P k="osc3bitreduction" label="Bit" />
               </div>
               <div className="osc-knobs osc-knobs--four">
-                <P k="osc3type" label="Wave" />
+                <P k="osc3type" label="Wave" onContextMenu={(e) => openWaveContext(e, 'osc3type')} />
                 <P k="osc3semi" label="Semi" />
                 <P k="osc3cent" label="Cent" />
                 <P k="osc3keytrack" label="Key" />
@@ -1026,18 +1194,18 @@ export function Dashboard({
               <CardHead title="NOISE" moduleId="ringnoise" onDetail={onDetail} />
               <div className="dash-knobs dash-knobs--col">
                 <P k="noisetype" label="Type" />
-                <P k="mixernoisevol" label="Vol" />
                 <P k="mixernoisepan" label="Pan" />
                 <P k="mixernoisefilterratio" label="Filter" />
+                <P k="mixernoisevol" label="Vol" />
               </div>
             </div>
 
             <div className="dash-card dash-ring-card">
               <CardHead title="RING" moduleId="ringnoise" onDetail={onDetail} />
               <div className="dash-knobs dash-knobs--col">
-                <P k="ringmoddepth" label="Depth" />
                 <P k="ringmodsource1" label="Src 1" />
                 <P k="ringmodsource2" label="Src 2" />
+                <P k="ringmoddepth" label="Depth" />
                 <P k="mixerringmodvol" label="Vol" />
               </div>
             </div>
@@ -1059,12 +1227,24 @@ export function Dashboard({
             <div className="band-filters">
               <FilterCard n={1} onDetail={onDetail} />
               <FilterCard n={2} onDetail={onDetail} />
-              <div className="dash-card dash-amp-card">
-                <CardHead title="AMP" moduleId="amp" onDetail={onDetail} />
-                <div className="dash-knobs dash-knobs--row">
-                  <P k="amplevel" label="Level" />
-                  <P k="amplfo2amount" label="LFO 2" />
-                  <P k="ampvelenv" label="Vel" />
+              <div className="band-bottom-row">
+                <div className="dash-card dash-amp-card">
+                  <CardHead title="AMP" moduleId="amp" onDetail={onDetail} />
+                  <div className="dash-knobs dash-knobs--row">
+                    <P k="amplevel" label="Level" />
+                    <P k="amplfo2amount" label="LFO 2" />
+                    <P k="ampvelenv" label="Vel" />
+                  </div>
+                </div>
+                <div className="dash-card dash-mixer-card">
+                  <CardHead title="MIXER" moduleId="mixer" onDetail={onDetail} />
+                  <div className="dash-knobs dash-mixer-levels">
+                    <P k="mixerosc1vol" label="Osc 1" />
+                    <P k="mixerosc2vol" label="Osc 2" />
+                    <P k="mixerosc3vol" label="Osc 3" />
+                    <P k="mixerringmodvol" label="Ring Mod" />
+                    <P k="mixernoisevol" label="Noise" />
+                  </div>
                 </div>
               </div>
             </div>
@@ -1112,18 +1292,25 @@ export function Dashboard({
       <div className="dash-bottom">
         <div className="dash-card dash-arp-card">
           <CardHead title="ARPEGGIATOR" moduleId="arp" onDetail={onDetail} />
-          <div className="fx-select-row fx-select-row--three">
-            <P k="arpenable" label="On" />
-            <P k="arpdivision" label="Div" />
-            <P k="arpmode" label="Mode" />
-          </div>
-          <div className="fx-knob-grid">
-            <P k="arpoctave" label="Oct" />
-            <P k="arpgate" label="Gate" />
-            <P k="arpratchet" label="Ratch" />
-            <P k="arpchance" label="Chnc" />
-            <P k="arplength" label="Len" />
-            <P k="arpswing" label="Swing" />
+          <div className="arp-content">
+            <div className="arp-row--top">
+              <div className="fx-select-row fx-select-row--three arp-selects">
+                <P k="arpenable" label="" />
+                <P k="arpdivision" label="" />
+                <P k="arpmode" label="" />
+              </div>
+              <div className="arp-diagram-wrap">
+                <ArpDiagram patch={patch} />
+              </div>
+            </div>
+            <div className="fx-knob-grid arp-knobs">
+              <P k="arpoctave" label="Oct" />
+              <P k="arpgate" label="Gate" />
+              <P k="arpratchet" label="Ratch" />
+              <P k="arpchance" label="Chnc" />
+              <P k="arplength" label="Len" />
+              <P k="arpswing" label="Swing" />
+            </div>
           </div>
         </div>
 
@@ -1166,6 +1353,14 @@ export function Dashboard({
       </div>
       {showPatching && (
         <PatchCablesOverlay rootRef={rootRef} patch={patch} revision={revision} hover={hover} filter={patchingFilter} />
+      )}
+      {waveMenu && (
+        <WaveContextMenu
+          paramKey={waveMenu.key}
+          rect={waveMenu.rect}
+          onPick={(v) => set(waveMenu.key, v)}
+          onClose={() => setWaveMenu(null)}
+        />
       )}
     </div>
   )

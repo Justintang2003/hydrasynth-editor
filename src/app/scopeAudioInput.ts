@@ -14,6 +14,11 @@ export interface ScopeInputPrefs {
   channels: number[]
 }
 
+export interface RecordedAudio {
+  samples: Float32Array
+  sampleRate: number
+}
+
 export interface ScopeInputState {
   supported: boolean
   active: boolean
@@ -103,6 +108,7 @@ export class ScopeAudioInput {
   private analyser: AnalyserNode | null = null
   private buf: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(FFT_SIZE * 4))
   private deviceChangeHandler: (() => void) | null = null
+  private pendingRecord: { node: ScriptProcessorNode; zero: GainNode; chunks: Float32Array[]; total: number; timer: number; resolve: (a: RecordedAudio) => void; reject: (e: Error) => void } | null = null
   private state: ScopeInputState
 
   constructor() {
@@ -384,7 +390,77 @@ export class ScopeAudioInput {
     }
   }
 
+  /** Record mono audio from the browser Web Audio input graph (selected channels summed). */
+  record(seconds = 4): Promise<RecordedAudio> {
+    if (!this.state.active || !this.ctx || !this.sumGain) {
+      return Promise.reject(new Error('Audio input is not active'))
+    }
+    if (this.pendingRecord) return Promise.reject(new Error('Already recording'))
+    const ctx = this.ctx
+    const sumGain = this.sumGain
+    const sr = ctx.sampleRate
+    const dur = Math.max(0.4, Math.min(12, seconds))
+    const target = Math.max(1, Math.round(dur * sr))
+    const node = ctx.createScriptProcessor(4096, 1, 1)
+    const zero = ctx.createGain()
+    zero.gain.value = 0
+    return new Promise<RecordedAudio>((resolve, reject) => {
+      const cleanup = () => {
+        const pending = this.pendingRecord
+        if (!pending) return
+        this.pendingRecord = null
+        window.clearTimeout(pending.timer)
+        try { node.disconnect() } catch { /* ignore */ }
+        try { zero.disconnect() } catch { /* ignore */ }
+        try { sumGain.disconnect(node) } catch { /* ignore */ }
+      }
+      const timer = window.setTimeout(() => {
+        cleanup()
+        reject(new Error('Recording timed out'))
+      }, Math.round((dur + 6) * 1000))
+      this.pendingRecord = { node, zero, chunks: [], total: 0, timer, resolve, reject }
+      node.onaudioprocess = (ev) => {
+        const pending = this.pendingRecord
+        if (!pending) return
+        const input = ev.inputBuffer.getChannelData(0)
+        const copy = new Float32Array(input.length)
+        copy.set(input)
+        pending.chunks.push(copy)
+        pending.total += copy.length
+        if (pending.total >= target) {
+          const out = new Float32Array(Math.min(target, pending.total))
+          let offset = 0
+          for (const chunk of pending.chunks) {
+            if (offset >= out.length) break
+            const take = Math.min(chunk.length, out.length - offset)
+            out.set(chunk.subarray(0, take), offset)
+            offset += take
+          }
+          const resolve = pending.resolve
+          cleanup()
+          resolve({ samples: out, sampleRate: sr })
+        }
+      }
+      try {
+        sumGain.connect(node)
+        node.connect(zero)
+        zero.connect(ctx.destination)
+      } catch (err) {
+        cleanup()
+        reject(err instanceof Error ? err : new Error('Could not start recording'))
+      }
+    })
+  }
+
   stop(error: string | null = null) {
+    if (this.pendingRecord) {
+      const pending = this.pendingRecord
+      this.pendingRecord = null
+      window.clearTimeout(pending.timer)
+      try { pending.node.disconnect() } catch { /* ignore */ }
+      try { pending.zero.disconnect() } catch { /* ignore */ }
+      pending.reject(new Error('Audio input stopped'))
+    }
     this.teardownGraph()
     this.emit({ active: false, loading: false, error })
   }

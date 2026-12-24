@@ -1,6 +1,6 @@
 # TODO — Modulation & Real-Time Visualization
 
-Pending items identified during the LFO / ENV audit (items 1–4 and all Medium Priority items already implemented):
+Items identified during the LFO / ENV audit — all Medium and Nice to Have items are implemented:
 
 ## Medium Priority (done)
 
@@ -13,11 +13,10 @@ Pending items identified during the LFO / ENV audit (items 1–4 and all Medium 
 - [x] **ENV playhead dot along the curve**
   - Envelope graph now draws a vertical time-axis playhead and glowing dot moving along the curve, matching `LfoGraph`.
 
-## Nice to Have
+## Nice to Have (done)
 
-- [ ] **Sync Ableton Live project BPM**
-  - Replace hardcoded `BPM = 120` in `src/app/liveMod.ts` and `src/ui/shapes.ts` with live transport tempo forwarded from the Max for Live bridge when running in Live.
-- [ ] **Regression unit tests for `liveMod.ts`**
-  - Cover multi-pass chained modulation (`Macro → Matrix → Matrix → Target`, higher-slot-to-lower-slot).
-  - Cover LFO `Trig Sync` (`Poly` / `Single` / `Off`), `Delay` / `Fade In`, `One-Shot` return to initial value, `Quantize`, `Step` `smooth`, and live-modulated `lfoSpec()`.
-  - Cover ENV `quantize` and `atkcurve` / `deccurve` / `relcurve`.
+- [x] **Sync Ableton Live project BPM**
+  - Max for Live now observes `live_set tempo` (via `live.path` / `live.observer`) and forwards it through the Node bridge (`live_tempo` -> `tempo` WebSocket frame) to the editor.
+  - `shapes.ts` uses a live `getDrawBpm()` / `setDrawBpm()` tempo for BPM-synced ENV/LFO times, and `liveMod.ts` uses the same tempo for synced LFO / ENV timing. The web build keeps the 120 BPM default.
+- [x] **Regression unit tests for `liveMod.ts`**
+  - Added `test/liveMod.spec.ts` covering multi-pass chained modulation (`Macro → Matrix → Matrix → Target`), LFO `Trig Sync` (`Poly` / `Single` / `Off`), `Delay` / `Fade In`, `One-Shot` return to initial value, `One-Shot = Step`, `Quantize`, `Step` `smooth`, live-modulated `lfoSpec()`, ENV `quantize` and `atkcurve` / `deccurve` / `relcurve`, and forwarded transport BPM.

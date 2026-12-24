@@ -6,10 +6,12 @@ import type { ParamDef } from '../../params/types'
 import { getLiveDelta, subscribeLiveMod } from '../liveMod'
 import { BUILTIN_MOD_KEYS, MacroTargetTooltip, ModulationTooltip, activeBuiltinMods, isDepthDragActive, modulationLabel, snapToCenter, useMacroTargets, useModulations } from '../Modulation'
 import { useEditor, useGesture } from '../store'
+import { WaveMenuColumns, isWaveKey } from '../WavePicker'
 import { isModArmed } from '../modDrag'
 import { MOD_HOVER_DELAY_MS, clearModHoverDestination, setModHoverDestination } from '../modHover'
 import { modulationDepthKey, type Modulation } from '../../ui/modDestinations'
 import { getUiScale, toUiPoint, toUiRect, uiViewport } from '../uiScale'
+import { isMotionActive, useMotionState } from '../motionPrefs'
 
 /** The value of `key` in the open patch, re-read on every sync revision (bytes change in place). */
 export function useParamValue(key: string): number | null {
@@ -17,7 +19,16 @@ export function useParamValue(key: string): number | null {
 }
 
 /** `label` overrides the param's own caption; '' leaves it visually out (a table cell, labelled by its column). */
-export function ParamControl({ paramKey, label }: { paramKey: string; label?: string }) {
+export function ParamControl({
+  paramKey,
+  label,
+  onContextMenu,
+}: {
+  paramKey: string
+  label?: string
+  /** Optional right-click override (e.g. the grouped wave menu on oscillator wave knobs). */
+  onContextMenu?: (e: React.MouseEvent) => void
+}) {
   const def = param(paramKey)
   const value = useParamValue(paramKey)
   const set = useEditor((s) => s.set)
@@ -26,7 +37,11 @@ export function ParamControl({ paramKey, label }: { paramKey: string; label?: st
   if (value === null) return null
   const props = { def, label: caption, hideLabel: hidden, value, onChange: (v: number) => set(def.key, v) }
   const control = def.widget === 'check' ? <Toggle {...props} /> : def.widget === 'choice' ? <Choice {...props} /> : <Dial {...props} />
-  return <ParamShell paramKey={def.key}>{control}</ParamShell>
+  return (
+    <ParamShell paramKey={def.key} onContextMenu={onContextMenu}>
+      {control}
+    </ParamShell>
+  )
 }
 
 const HOVER_TIP_DELAY_MS = MOD_HOVER_DELAY_MS
@@ -42,7 +57,15 @@ type TipPlacement = 'above' | 'below'
  *  control for a moment shows a floating card listing what modulates it (replaces the old
  *  always-visible R#/M# badges). The card is interactive: the pointer can move onto it to
  *  click a row, which jumps to that route / macro assignment. */
-function ParamShell({ paramKey, children }: { paramKey: string; children: React.ReactNode }) {
+function ParamShell({
+  paramKey,
+  onContextMenu,
+  children,
+}: {
+  paramKey: string
+  onContextMenu?: (e: React.MouseEvent) => void
+  children: React.ReactNode
+}) {
   const openMenu = useEditor((s) => s.openMenu)
   const patch = useEditor((s) => s.sync?.patch)
   const revision = useEditor((s) => s.sync?.revision)
@@ -121,7 +144,7 @@ function ParamShell({ paramKey, children }: { paramKey: string; children: React.
     clearOpen()
     clearClose()
     setTip(null)
-  }, [hasTip])
+  }, [hasTip, rowCount])
   useEffect(() => {
     if (!tip) return
     const close = () => {
@@ -240,6 +263,14 @@ function ParamShell({ paramKey, children }: { paramKey: string; children: React.
       onPointerOut={outShell}
       onPointerMove={macroNum !== null ? cancelHide : undefined}
       onPointerDown={(e) => {
+        // Right-click fallback for hosts (Max jweb / WebView) that don't deliver contextmenu:
+        // treat button 2 exactly like the custom context action.
+        if (e.button === 2 && onContextMenu) {
+          e.preventDefault()
+          e.stopPropagation()
+          onContextMenu(e)
+          return
+        }
         // Pressing inside the card must not hide it before a row's click lands.
         if ((e.target as HTMLElement).closest('.mod-tip')) return
         hideTip()
@@ -247,6 +278,10 @@ function ParamShell({ paramKey, children }: { paramKey: string; children: React.
       onFocus={focusOpen}
       onBlur={blurClose}
       onContextMenu={(e) => {
+        if (onContextMenu) {
+          onContextMenu(e)
+          return
+        }
         if ((e.target as HTMLElement).closest('.mod-tip')) return
         e.preventDefault()
         hideTip()
@@ -365,11 +400,13 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
   // Live modulation (matrix routes + macros + built-in filter env/LFO/keytrack), estimated
   // from the patch and the MIDI passing through the device. Quantized updates only re-render
   // this dial when its own effective value actually changes.
+  const motionState = useMotionState()
   const hasLive = (mods?.length ?? 0) > 0 || BUILTIN_MOD_KEYS.has(def.key)
-  const liveDelta = useSyncExternalStore(
+  const rawLiveDelta = useSyncExternalStore(
     hasLive ? subscribeLiveMod : noopSubscribe,
     hasLive ? () => getLiveDelta(def.key) : zeroSnapshot,
   )
+  const liveDelta = isMotionActive(motionState, 'liveValues') ? rawLiveDelta : 0
 
   // Two independent modulation layers: Mod Matrix (cyan) and Macro (violet). Each layer can
   // collect several routes/assignments on the same destination; its corner dot drags all of
@@ -465,8 +502,9 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
     },
   })
 
+  const liveActive = Math.abs(liveDelta) > 0.0005
   return (
-    <div className={`control dial ${modInfo ? 'dial--modulated' : ''}`}>
+    <div className={`control dial ${modInfo ? 'dial--modulated' : ''}${liveActive ? ' dial--live' : ''}`}>
       <Caption label={label} hide={hideLabel} />
       <div className="control__widget">
         <div className="dial__wrap">
@@ -474,14 +512,14 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
             <div className={`dial__mod-rings ${macroL && matrixL ? '' : 'dial__mod-rings--single'}`}>
               {macroL && (
                 <div
-                  className={`dial__mod-ring dial__mod-ring--macro ${macroL.norm < 0 ? 'is-neg' : ''} ${hasBuiltin ? 'has-builtin' : ''}`}
+                  className={`dial__mod-ring dial__mod-ring--macro ${macroL.norm < 0 ? 'is-neg' : ''} ${hasBuiltin ? 'has-builtin' : ''}${liveActive ? ' is-live' : ''}`}
                   {...ringProps(macroL)}
                   title={hasBuiltin ? `${macroL.tip}\nBuilt-in: ${builtinTip}` : macroL.tip}
                 />
               )}
               {matrixL && (
                 <div
-                  className={`dial__mod-ring dial__mod-ring--matrix ${matrixL.norm < 0 ? 'is-neg' : ''} ${hasBuiltin ? 'has-builtin' : ''}`}
+                  className={`dial__mod-ring dial__mod-ring--matrix ${matrixL.norm < 0 ? 'is-neg' : ''} ${hasBuiltin ? 'has-builtin' : ''}${liveActive ? ' is-live' : ''}`}
                   {...ringProps(matrixL)}
                   title={hasBuiltin ? `${matrixL.tip}\nBuilt-in: ${builtinTip}` : matrixL.tip}
                 />
@@ -505,6 +543,8 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
             aria-valuenow={value}
             aria-valuetext={formatValue(def, value)}
             onPointerDown={(e) => {
+              // Only the left button turns the dial; right-click opens menus.
+              if (e.button !== 0) return
               // ⌘/Ctrl + drag (or the Mod button's armed mode) is a modulation-source drag
               // handled by the wrapping source, e.g. Macros: don't turn the knob then.
               if (e.metaKey || e.ctrlKey || isModArmed()) return
@@ -625,6 +665,7 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
 
 export function Choice({ def, label, hideLabel, value, onChange }: ControlProps) {
   const choices = choicesOf(def)
+  const waveMenu = isWaveKey(def.key)
   const known = choices.some(([v]) => v === value)
   const currentLabel = known ? (choices.find(([v]) => v === value)?.[1] ?? formatValue(def, value)) : formatValue(def, value)
   const [open, setOpen] = useState(false)
@@ -656,10 +697,11 @@ export function Choice({ def, label, hideLabel, value, onChange }: ControlProps)
     if (!open && btnRef.current) {
       const r = toUiRect(btnRef.current.getBoundingClientRect())
       const vp = uiViewport()
-      const menuH = Math.min(240, choices.length * 24 + 8)
+      const popW = waveMenu ? 304 : Math.max(r.width, 112)
+      const menuH = waveMenu ? 310 : Math.min(240, choices.length * 24 + 8)
       const top = r.bottom + 2 + menuH > vp.height ? Math.max(6, r.top - menuH - 2) : r.bottom + 2
-      const left = Math.max(6, Math.min(r.left, vp.width - Math.max(r.width, 128) - 8))
-      setPos({ left, top, width: Math.max(r.width, 112) })
+      const left = Math.max(6, Math.min(r.left, vp.width - popW - 8))
+      setPos({ left, top, width: popW })
     }
     setOpen((v) => !v)
   }
@@ -686,26 +728,37 @@ export function Choice({ def, label, hideLabel, value, onChange }: ControlProps)
       {open && (
         <div
           ref={menuRef}
-          className="choice__popover"
+          className={`choice__popover${waveMenu ? ' choice__popover--wave' : ''}`}
           role="listbox"
           style={{ left: pos.left, top: pos.top, minWidth: pos.width }}
         >
-          {choices.map(([v, l]) => (
-            <button
-              key={v}
-              type="button"
-              role="option"
-              aria-selected={v === value}
-              className={`choice__opt ${v === value ? 'choice__opt--active' : ''}`}
-              onClick={(e) => {
-                e.stopPropagation()
+          {waveMenu ? (
+            <WaveMenuColumns
+              choices={choices}
+              value={value}
+              onPick={(v) => {
                 onChange(v)
                 setOpen(false)
               }}
-            >
-              {l}
-            </button>
-          ))}
+            />
+          ) : (
+            choices.map(([v, l]) => (
+              <button
+                key={v}
+                type="button"
+                role="option"
+                aria-selected={v === value}
+                className={`choice__opt ${v === value ? 'choice__opt--active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onChange(v)
+                  setOpen(false)
+                }}
+              >
+                {l}
+              </button>
+            ))
+          )}
         </div>
       )}
     </div>

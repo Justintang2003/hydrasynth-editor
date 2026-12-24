@@ -8,6 +8,7 @@ import { ModulationTooltip, isDepthDragActive, modulationLabel, snapToCenter, us
 import { getLiveDelta, subscribeLiveMod } from './liveMod'
 import { getUiScale, toUiPoint, toUiRect, uiViewport } from './uiScale'
 import { DESTINATION_KEYS } from '../ui/modDestinations'
+import { isMotionActive, useMotionState } from './motionPrefs'
 
 /** Maps a target choice id to the Mod Matrix slot number (1..32) if it targets "Matrix N Depth". */
 function targetToMatrixSlot(destId: number): number | null {
@@ -178,11 +179,13 @@ function MatrixCell({
   // A route's own depth can itself be modulated (by another matrix route or a Macro).
   const depthKey = `modmatrix${slot ?? 0}depth`
   const mods = useModulations().get(depthKey)
+  const motionState = useMotionState()
   const hasMods = !!mods?.length
-  const liveDelta = useSyncExternalStore(
+  const rawLiveDelta = useSyncExternalStore(
     hasMods ? subscribeLiveMod : noopSubscribe,
     hasMods ? () => getLiveDelta(depthKey) : zeroSnapshot,
   )
+  const liveDelta = isMotionActive(motionState, 'matrixLive') ? rawLiveDelta : 0
 
   const MOD_TIP_WIDTH = 248
   const clearClose = () => {
@@ -335,7 +338,7 @@ function MatrixCell({
   return (
     <div
       ref={cellRef}
-      className={`wt-cell wt-cell--active ${isPos ? 'wt-cell--pos' : 'wt-cell--neg'} ${hasMods ? 'wt-cell--modulated' : ''} ${muted ? 'wt-cell--muted' : ''} ${traceCls}`}
+      className={`wt-cell wt-cell--active ${isPos ? 'wt-cell--pos' : 'wt-cell--neg'} ${hasMods ? 'wt-cell--modulated' : ''} ${showLive ? 'wt-cell--live' : ''} ${muted ? 'wt-cell--muted' : ''} ${traceCls}`}
       title={`Slot ${slot}: drag vertically to edit depth (Shift = fine), double-click to reset to 0, right-click for modulation`}
       onMouseEnter={() => onHoverSlot(slot)}
       onMouseLeave={() => onHoverSlot(null)}
@@ -426,10 +429,10 @@ function MatrixCell({
       {(macroMod || matrixMod) && (
         <div className="wt-mod-rings">
           {macroMod && (
-            <div className={`wt-mod-ring wt-mod-ring--macro ${macroMod.n < 0 ? 'is-neg' : ''}`} {...ringProps(macroMod)} />
+            <div className={`wt-mod-ring wt-mod-ring--macro ${macroMod.n < 0 ? 'is-neg' : ''}${showLive ? ' is-live' : ''}`} {...ringProps(macroMod)} />
           )}
           {matrixMod && (
-            <div className={`wt-mod-ring wt-mod-ring--matrix ${matrixMod.n < 0 ? 'is-neg' : ''}`} {...ringProps(matrixMod)} />
+            <div className={`wt-mod-ring wt-mod-ring--matrix ${matrixMod.n < 0 ? 'is-neg' : ''}${showLive ? ' is-live' : ''}`} {...ringProps(matrixMod)} />
           )}
         </div>
       )}
@@ -891,7 +894,7 @@ export function ModMatrixView() {
               const tLabel = tgtLabelMap.get(tgtId) ?? `Target ${tgtId}`
               const placeholder = !activeTargetSet.has(tgtId)
               return (
-                <tr key={tgtId} ref={tgtId === highlightTarget ? hitRef : undefined} className={tgtId === highlightTarget ? 'wt-row--highlight' : ''}>
+                <tr key={tgtId} ref={tgtId === highlightTarget ? hitRef : undefined} className={`${tgtId === highlightTarget ? 'wt-row--highlight' : ''}${placeholder ? ' wt-row--placeholder' : ''}`}>
                   <th
                     className={`wt-row-head ${placeholder ? 'wt-row-head--placeholder' : ''}`}
                     title={`${tLabel}${placeholder ? ' (placeholder)' : ''} — right-click to replace or delete`}
@@ -919,7 +922,7 @@ export function ModMatrixView() {
                         : null
                     const dimmed = slotNum !== null && traceActive && traceRole === null
                     return (
-                      <td key={srcId} className={tgtId === highlightTarget && srcId === highlightSource ? 'wt-td--highlight' : ''}>
+                      <td key={srcId} className={`wt-td${tgtId === highlightTarget && srcId === highlightSource ? ' wt-td--highlight' : ''}`}>
                         <MatrixCell
                           slot={slotNum}
                           targetIdx={tgtId}

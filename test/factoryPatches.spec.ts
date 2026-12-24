@@ -21,6 +21,12 @@ describe('built-in factory patch categories', () => {
     expect(factoryCategoryFor(5, 3, 'Init')).toBe(0) // Deluxe bank F default
     // A factory patch copied to another slot/bank keeps its category.
     expect(factoryCategoryFor(7, 4, 'Sawpressive GD')).toBe(13)
+    // Additional factory banks (Inhalt, SpacescapesAR, thesungodRA) also resolve by name.
+    expect(factoryCategoryFor(0, 0, 'Neural  Scan MS')).toBe(0) // Ambient (Inhalt)
+    expect(factoryCategoryFor(2, 10, 'Brass Bars MS')).toBe(8) // FX (Inhalt, "Fx" in sheet)
+    expect(factoryCategoryFor(3, 5, 'Landing Pad AR')).toBe(13) // Pad (SpacescapesAR)
+    expect(factoryCategoryFor(4, 12, 'Event Horizon AR')).toBe(8) // FX (SpacescapesAR)
+    expect(factoryCategoryFor(6, 0, 'Northern Heat RA')).toBe(13) // Pad (thesungodRA)
     // A user patch name (not in the factory table) must be read from the synth.
     expect(factoryCategoryFor(0, 0, 'My Custom Patch')).toBeNull()
     expect(factoryCategoryFor(3, 4, '')).toBeNull()

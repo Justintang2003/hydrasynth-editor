@@ -13,12 +13,14 @@ import { armMod, disarmMod, getModArmed, getModDrag, subscribeModArmed } from '.
 import { clearModHover } from './modHover'
 import { ModuleSelect } from './ModuleSelect'
 import { MidiPort } from './Pads'
+import { MidiRouterMenu } from './MidiRouterMenu'
 import { PatchHeading } from './PatchHeading'
 import { WaitDialog } from './WaitDialog'
 import { WelcomeDialog } from './WelcomeDialog'
 import { PatchBar } from './PatchBar'
 import { buildStripMetaSnapshot, useEditor } from './store'
 import { param } from '../params/patch'
+import { motionClasses, useMotionState } from './motionPrefs'
 import { isMaxJweb, onMaxBridgeStatus, onStripCommand, sendStripConfirm, sendStripMeta, sendStripState } from '../midi/maxBridge'
 
 const STRIP_KEYS = [
@@ -323,10 +325,24 @@ export function App() {
   const [view, setView] = useState<'overview' | 'modmatrix' | 'macros' | 'detail'>('overview')
   const [showPatching, setShowPatching] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [compact, setCompact] = useState(() => {
+    try {
+      return localStorage.getItem('hydrasynth-editor.overview.density') === 'compact'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('hydrasynth-editor.overview.density', compact ? 'compact' : 'comfortable')
+    } catch {
+      /* view preference only */
+    }
+  }, [compact])
   const [patchingFilter, setPatchingFilter] = useState<PatchingFilter>(() => new Set(ALL_PATCHING_CATEGORIES))
   const [patchingMenuOpen, setPatchingMenuOpen] = useState(false)
   const patchingWrapRef = useRef<HTMLDivElement>(null)
-
+  const motionState = useMotionState()
   const allPatchingSelected = ALL_PATCHING_CATEGORIES.every((cat) => patchingFilter.has(cat))
   const togglePatchingCategory = (cat: PatchingCategory) => {
     setPatchingFilter((prev) => {
@@ -336,6 +352,24 @@ export function App() {
       return next
     })
     setShowPatching(true)
+  }
+  /** Cycle Show Patching presets: Off → All → Modulation → Macros → Expression → Off. */
+  const cyclePatchingModes = () => {
+    const only = (cat: PatchingCategory) => patchingFilter.size === 1 && patchingFilter.has(cat)
+    if (!showPatching) {
+      setShowPatching(true)
+      setPatchingFilter(new Set(ALL_PATCHING_CATEGORIES))
+    } else if (allPatchingSelected) {
+      setPatchingFilter(new Set<PatchingCategory>(['modulation']))
+    } else if (only('modulation')) {
+      setPatchingFilter(new Set<PatchingCategory>(['macros']))
+    } else if (only('macros')) {
+      setPatchingFilter(new Set<PatchingCategory>(['expression']))
+    } else if (only('expression')) {
+      setShowPatching(false)
+    } else {
+      setPatchingFilter(new Set(ALL_PATCHING_CATEGORIES))
+    }
   }
   const patchingButtonLabel = (() => {
     if (!showPatching) return 'Show Patching'
@@ -457,6 +491,9 @@ export function App() {
           e.preventDefault()
           if (getModArmed()) disarmMod()
           else armMod()
+        } else if (k === '/') {
+          e.preventDefault()
+          cyclePatchingModes()
         } else if (k === 'p') {
           e.preventDefault()
           setShowPatching((v) => !v)
@@ -465,7 +502,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [hasPatch, view, patchingMenuOpen, shortcutsOpen])
+  }, [hasPatch, view, patchingMenuOpen, shortcutsOpen, showPatching, patchingFilter])
 
   const openDetail = (moduleId: string) => {
     if (moduleId === 'modmatrix') {
@@ -481,7 +518,7 @@ export function App() {
   }
 
   return (
-    <div className={`app app--no-pads ${fit.active ? 'app--fit' : ''}`} style={fitStyle}>
+    <div className={`app app--no-pads ${fit.active ? 'app--fit' : ''}${compact ? ' app--compact' : ''}${motionClasses(motionState) ? ` ${motionClasses(motionState)}` : ''}`} style={fitStyle}>
       <PatchBar />
       <div className="view-switch-bar">
         {hasPatch && (
@@ -531,15 +568,25 @@ export function App() {
               </button>
             </span>
           )}
+          <MidiRouterMenu />
           <MidiPort />
           {hasPatch && view === 'overview' && (
             <>
+              <button
+                type="button"
+                className={`density-btn${compact ? ' is-on' : ''}`}
+                aria-pressed={compact}
+                title={compact ? 'Switch overview to comfortable spacing' : 'Switch overview to compact spacing'}
+                onClick={() => setCompact((v) => !v)}
+              >
+                {compact ? 'Compact' : 'Comfort'}
+              </button>
               <div className="patching-wrap" ref={patchingWrapRef}>
                 <button
                   type="button"
                   className={`patching-btn${showPatching ? ' is-on' : ''}`}
                   aria-pressed={showPatching}
-                  title="Left-click or P: toggle patch cables. Right-click: multi-select Modulation / Macros / Expression / All"
+                  title="Left-click or P: toggle patch cables. /: cycle off / all / modulation / macros / expression. Right-click: multi-select"
                   onClick={() => setShowPatching((v) => !v)}
                   onContextMenu={(e) => {
                     e.preventDefault()
@@ -665,6 +712,7 @@ function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () => void
       items: [
         { keys: ['M'], desc: 'Toggle Mod mode (assign modulation)' },
         { keys: ['P'], desc: 'Toggle Show Patching cables' },
+        { keys: ['/'], desc: 'Cycle Show Patching modes: off → all → modulation → macros → expression' },
         { keys: ['Esc'], desc: 'Close menu, exit Mod mode, or clear highlight' },
         { keys: ['⌘-Drag'], desc: 'Drag a source onto a knob to modulate' },
         { keys: ['Shift'], desc: 'Fine drag / disable snap-to-zero on depth' },

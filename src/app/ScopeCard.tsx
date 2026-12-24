@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { isMaxJweb } from '../midi/maxBridge'
 import { formatChannelsLabel, webScopeInput, type ScopeInputState } from './scopeAudioInput'
+import { nativeScopeBridge, type NativeScopeState } from './nativeScopeBridge'
 import { getScope, subscribeScope } from './scopeFeed'
 
 const TRACE_COLOR = '#f18c2e'
@@ -130,12 +131,21 @@ export function ScopeCard() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [m4lConnected, setM4lConnected] = useState(() => getScope().connected)
   const [webInput, setWebInput] = useState<ScopeInputState>(() => webScopeInput.getState())
+  const [nativeInput, setNativeInput] = useState<NativeScopeState>(() => nativeScopeBridge.getState())
   const [pickerOpen, setPickerOpen] = useState(false)
+  const formatGainDb = (gain: number) => {
+    if (gain <= 0.001) return '-60'
+    const db = Math.round(20 * Math.log10(gain) * 10) / 10
+    return `${db >= 0 ? '+' : ''}${Number.isInteger(db) ? db.toFixed(0) : db.toFixed(1)}`
+  }
+  const [gainDraft, setGainDraft] = useState(() => formatGainDb(nativeScopeBridge.getState().gain))
+  const [editingGain, setEditingGain] = useState(false)
   const frameRef = useRef<number[]>(getScope().frame)
   const seqRef = useRef(getScope().seq)
   const agcRef = useRef(0)
 
-  const connected = inMax ? m4lConnected : webInput.active
+  const useNative = !inMax && nativeInput.available
+  const connected = inMax ? m4lConnected : useNative ? nativeInput.active : webInput.active
 
   useEffect(() => {
     if (inMax) {
@@ -153,7 +163,13 @@ export function ScopeCard() {
       return subscribeScope(sync)
     }
     setWebInput(webScopeInput.getState())
-    return webScopeInput.subscribe(() => setWebInput(webScopeInput.getState()))
+    setNativeInput(nativeScopeBridge.getState())
+    const unsubWeb = webScopeInput.subscribe(() => setWebInput(webScopeInput.getState()))
+    const unsubNative = nativeScopeBridge.subscribe(() => setNativeInput(nativeScopeBridge.getState()))
+    return () => {
+      unsubWeb()
+      unsubNative()
+    }
   }, [inMax])
 
   useEffect(() => {
@@ -199,6 +215,17 @@ export function ScopeCard() {
         if (drawnSeq === seqRef.current) return
         drawnSeq = seqRef.current
         draw(ctx, w, h, frameRef.current, agcRef, dpr)
+      } else if (useNative) {
+        const nf = nativeScopeBridge.getFrame()
+        if (nativeInput.active && nf.frame.length > 0) {
+          if (drawnSeq === nf.seq) return
+          drawnSeq = nf.seq
+          draw(ctx, w, h, nf.frame, agcRef, dpr)
+        } else if (drawnSeq !== 0) {
+          drawnSeq = 0
+          agcRef.current = 0
+          draw(ctx, w, h, [], agcRef, dpr)
+        }
       } else {
         const samples = webScopeInput.readFrame()
         if (samples) {
@@ -213,12 +240,19 @@ export function ScopeCard() {
     }
     raf = requestAnimationFrame(render)
     return () => cancelAnimationFrame(raf)
-  }, [inMax])
+  }, [inMax, useNative, nativeInput.active])
 
-  const channelLabel = formatChannelsLabel(webInput.channels, webInput.channelCount)
-  const allSelected = webInput.channels.length === 0
+  const activeChannels = useNative ? nativeInput.channels : webInput.channels
+  const activeChannelCount = useNative ? nativeInput.channelCount : webInput.channelCount
+  const channelLabel = formatChannelsLabel(activeChannels, activeChannelCount)
+  const allSelected = activeChannels.length === 0
 
   const handleDeviceChange = (nextId: string) => {
+    if (useNative) {
+      if (!nextId) nativeScopeBridge.stop()
+      else nativeScopeBridge.start(nextId)
+      return
+    }
     if (!nextId) {
       webScopeInput.stop()
       return
@@ -226,7 +260,7 @@ export function ScopeCard() {
     void webScopeInput.start(nextId)
   }
 
-  const showWebOverlay = !inMax && (!webInput.active || pickerOpen)
+  const showWebOverlay = !inMax && (!connected || pickerOpen)
 
   return (
     <div className="dash-card dash-scope-card">
@@ -237,16 +271,63 @@ export function ScopeCard() {
             <button
               type="button"
               className={`scope-input-btn${pickerOpen ? ' is-open' : ''}`}
-              title="Select audio input device and channels (click multiple channels to sum, e.g. 3+4)"
+              title={useNative ? `Native CoreAudio input (${nativeInput.deviceName || 'auto'}) — bypasses Chrome 2ch limit` : 'Select audio input device and channels (click multiple channels to sum, e.g. 3+4)'}
               onClick={() => {
-                if (!pickerOpen) void webScopeInput.refreshDevices()
+                if (!pickerOpen) {
+                  if (useNative) nativeScopeBridge.refreshDevices()
+                  else void webScopeInput.refreshDevices()
+                }
                 setPickerOpen((v) => !v)
               }}
             >
-              {webInput.active ? channelLabel : 'Input'}
+              {connected ? `${useNative ? 'CA ' : ''}${channelLabel}` : 'Input'}
             </button>
           )}
-          <span className={`scope-status ${connected ? 'is-on' : ''}`}>
+          {useNative && (
+            <>
+              <button
+                type="button"
+                className={`scope-input-btn${nativeInput.monitor ? ' is-open' : ''}`}
+                aria-pressed={nativeInput.monitor}
+                disabled={!nativeInput.active}
+                title={nativeInput.monitor ? 'Mute browser audio monitoring' : 'Play captured stereo audio directly through the browser'}
+                onClick={() => nativeScopeBridge.toggleMonitor()}
+              >
+                {nativeInput.monitor ? 'Mon ON' : 'Mon'}
+              </button>
+              <span className="scope-gain-box" title="Monitor gain in dB (-60 to +24). Type e.g. +6 and press Enter.">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  className="scope-gain-input"
+                  aria-label="Monitor gain in dB"
+                  value={editingGain ? gainDraft : formatGainDb(nativeInput.gain)}
+                  onFocus={() => {
+                    setGainDraft(formatGainDb(nativeInput.gain))
+                    setEditingGain(true)
+                  }}
+                  onChange={(e) => setGainDraft(e.target.value)}
+                  onBlur={() => {
+                    const parsed = parseFloat(gainDraft.replace(/[^\d.+-]/g, ''))
+                    if (Number.isFinite(parsed)) nativeScopeBridge.setGainDb(parsed)
+                    setEditingGain(false)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      ;(e.target as HTMLInputElement).blur()
+                    } else if (e.key === 'Escape') {
+                      setEditingGain(false)
+                      ;(e.target as HTMLInputElement).blur()
+                    }
+                  }}
+                  onDoubleClick={() => nativeScopeBridge.setGainDb(0)}
+                />
+                <span className="scope-gain-unit">dB</span>
+              </span>
+            </>
+          )}
+          <span className={`scope-status ${connected ? 'is-on' : ''}`} title={connected ? `Listening to ${useNative ? `${nativeInput.deviceName} ` : ''}${channelLabel}` : undefined}>
+            <span className={`scope-live-dot${connected ? ' is-on' : ''}`} aria-hidden="true" />
             {connected ? 'LIVE' : 'NO AUDIO'}
           </span>
         </div>
@@ -263,7 +344,80 @@ export function ScopeCard() {
         )}
         {showWebOverlay && (
           <div className="scope-hint scope-hint--controls">
-            {!webInput.supported ? (
+            {useNative ? (
+              <>
+                <div className="scope-picker">
+                  <select
+                    className="scope-select scope-select--device"
+                    aria-label="CoreAudio input device"
+                    value={nativeInput.deviceUid}
+                    onChange={(e) => handleDeviceChange(e.target.value)}
+                  >
+                    <option value="">— Select CoreAudio input —</option>
+                    {nativeInput.devices.map((d) => (
+                      <option key={d.uid} value={d.uid}>
+                        {d.name} ({d.inputChannels} ch)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="scope-ch-row" role="group" aria-label="Audio input channels">
+                  <button
+                    type="button"
+                    className={`scope-ch-btn${allSelected ? ' is-on' : ''}`}
+                    aria-pressed={allSelected}
+                    title="Sum all input channels"
+                    onClick={() => nativeScopeBridge.setChannels([])}
+                  >
+                    All
+                  </button>
+                  {Array.from({ length: Math.max(1, nativeInput.channelCount) }, (_, i) => {
+                    const active = nativeInput.channels.includes(i)
+                    return (
+                      <button
+                        key={i}
+                        type="button"
+                        className={`scope-ch-btn${active ? ' is-on' : ''}`}
+                        aria-pressed={active}
+                        title={`Toggle channel ${i + 1} (select multiple to sum, e.g. 3+4)`}
+                        onClick={() => nativeScopeBridge.toggleChannel(i)}
+                      >
+                        {i + 1}
+                      </button>
+                    )
+                  })}
+                </div>
+                <div className="scope-picker__actions">
+                  {!nativeInput.active ? (
+                    <button
+                      type="button"
+                      className="scope-btn scope-btn--primary"
+                      onClick={() => nativeScopeBridge.start(nativeInput.deviceUid)}
+                    >
+                      Enable CoreAudio
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="scope-btn"
+                        onClick={() => nativeScopeBridge.stop()}
+                      >
+                        Off
+                      </button>
+                      <button
+                        type="button"
+                        className="scope-btn scope-btn--primary"
+                        onClick={() => setPickerOpen(false)}
+                      >
+                        Done
+                      </button>
+                    </>
+                  )}
+                </div>
+                {nativeInput.error && <span className="scope-error">{nativeInput.error}</span>}
+              </>
+            ) : !webInput.supported ? (
               <>
                 <strong>Unavailable</strong>
                 <span>{webInput.error ?? 'Audio input requires HTTPS or localhost.'}</span>

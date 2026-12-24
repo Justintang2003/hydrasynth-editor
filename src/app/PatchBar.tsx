@@ -9,6 +9,7 @@ import { NOT_STORED, SlotPicker } from './SlotPicker'
 import { SpeechPatchDialog } from './SpeechPatchDialog'
 import { useEditor } from './store'
 import { WavPatchDialog } from './WavPatchDialog'
+import { isMotionMasterOn, resetMotionPrefs, setAllMotionOff, updateMotionPref, useMotionState, type MotionKey } from './motionPrefs'
 
 export function WriteDialog({ initial, onClose }: { initial: Slot; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -77,6 +78,102 @@ function DiscardDialog({ next, onConfirm, onCancel }: { next: Replacement; onCon
   )
 }
 
+const MOTION_GROUPS: { title: string; items: { key: MotionKey; label: string }[] }[] = [
+  {
+    title: 'Live data',
+    items: [
+      { key: 'envLfoDots', label: 'ENV / LFO playhead dots' },
+      { key: 'liveValues', label: 'Knob live arcs & value highlights' },
+      { key: 'modMarkers', label: 'Modulation rings & corner dots' },
+      { key: 'filterLive', label: 'Filter graph live response' },
+      { key: 'sourceDots', label: 'Expressive source LEDs' },
+      { key: 'matrixLive', label: 'Mod Matrix live depth' },
+      { key: 'cableLive', label: 'Cable live breathing' },
+    ],
+  },
+  {
+    title: 'UI effects',
+    items: [
+      { key: 'hoverGlow', label: 'Hover glow' },
+      { key: 'uiTransitions', label: 'Button & panel transitions' },
+      { key: 'dragIndicator', label: 'Drag indicator animation' },
+      { key: 'cableFlow', label: 'Cable flow animation' },
+      { key: 'cableNodes', label: 'Cable node pulse' },
+      { key: 'cableFocus', label: 'Hover focus transition' },
+    ],
+  },
+]
+
+function MotionDialog({ onClose }: { onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const state = useMotionState()
+  const p = state.prefs
+  const masterOn = isMotionMasterOn(state)
+  useEffect(() => {
+    ref.current?.showModal()
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      className="write-dialog motion-dialog"
+      onCancel={(e) => {
+        e.preventDefault()
+        onClose()
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current) onClose()
+      }}
+    >
+      <div className="motion-dialog__head">
+        <h2>Motion</h2>
+        <div className="motion-actions">
+          <button type="button" onClick={setAllMotionOff}>All off</button>
+          <button type="button" onClick={resetMotionPrefs}>Reset</button>
+        </div>
+      </div>
+      <label className="motion-row motion-row--master">
+        <input
+          type="checkbox"
+          checked={p.enabled}
+          onChange={(e) => updateMotionPref('enabled', e.target.checked)}
+        />
+        <span>Enable motion effects</span>
+      </label>
+      {p.followSystem && state.systemReduce && (
+        <p className="motion-note">System “Reduce motion” is active — visual motion is paused.</p>
+      )}
+      {MOTION_GROUPS.map((group) => (
+        <fieldset key={group.title} className="motion-group" disabled={!masterOn}>
+          <legend>{group.title}</legend>
+          {group.items.map((item) => (
+            <label key={item.key} className="motion-row">
+              <input
+                type="checkbox"
+                checked={p[item.key]}
+                onChange={(e) => updateMotionPref(item.key, e.target.checked)}
+              />
+              <span>{item.label}</span>
+            </label>
+          ))}
+        </fieldset>
+      ))}
+      <label className="motion-row motion-row--footer">
+        <input
+          type="checkbox"
+          checked={p.followSystem}
+          onChange={(e) => updateMotionPref('followSystem', e.target.checked)}
+        />
+        <span>Follow system reduced motion</span>
+      </label>
+      <div className="write-dialog__actions">
+        <button type="button" className="function-button function-button--primary" onClick={onClose}>
+          Done
+        </button>
+      </div>
+    </dialog>
+  )
+}
+
 /**
  * Less frequent actions: the speech patch and a patch from a WAV (once a patch is open), sending the patch to the
  * synth, backup and restore (with a synth connected), and About.
@@ -87,6 +184,7 @@ function MoreMenu({ withSynth }: { withSynth: boolean }) {
   const [words, setWords] = useState('hello world')
   const [wav, setWav] = useState<File | null>(null)
   const [about, setAbout] = useState(false)
+  const [motionOpen, setMotionOpen] = useState(false)
   const busy = useEditor((s) => !!s.sync?.busy)
   const patch = useEditor((s) => s.sync?.patch)
   const openBackup = useEditor((s) => s.openBackup)
@@ -195,6 +293,17 @@ function MoreMenu({ withSynth }: { withSynth: boolean }) {
             role="menuitem"
             onClick={() => {
               setOpen(false)
+              setMotionOpen(true)
+            }}
+          >
+            Motion…
+          </button>
+          <hr />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false)
               setAbout(true)
             }}
           >
@@ -202,6 +311,7 @@ function MoreMenu({ withSynth }: { withSynth: boolean }) {
           </button>
         </div>
       )}
+      {motionOpen && <MotionDialog onClose={() => setMotionOpen(false)} />}
       {about && <AboutDialog onClose={() => setAbout(false)} />}
       {speaking && (
         <SpeechPatchDialog

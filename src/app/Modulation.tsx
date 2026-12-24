@@ -150,6 +150,15 @@ function DraggableDepthRow({
 }) {
   const set = useEditor((s) => s.set)
   const { beginGesture, endGesture } = useGesture()
+  const livePatch = useEditor((s) => s.sync?.patch)
+  useEditor((s) => s.sync?.revision)
+  const liveDef = param(depthKey)
+  const liveValue = livePatch ? livePatch.get(depthKey) : liveDef.min
+  const liveCenter = centerValue(liveDef) ?? (liveDef.min + liveDef.max) / 2
+  const liveHalf = (liveDef.max - liveDef.min) / 2 || 1
+  const liveNorm = Math.max(-1, Math.min(1, (liveValue - liveCenter) / liveHalf))
+  const depthBarWidth = Math.abs(liveNorm) * 50
+  const depthBarLeft = liveNorm >= 0 ? 50 : 50 - depthBarWidth
   const drag = useRef<{ y: number; start: number; min: number; max: number; moved: boolean } | null>(null)
   const suppressClick = useRef(false)
   const holding = useRef(false)
@@ -218,6 +227,9 @@ function DraggableDepthRow({
         }}
       >
         {children}
+        <span className="mod-tip__depthbar" aria-hidden="true">
+          <i style={{ left: `${depthBarLeft}%`, width: `${depthBarWidth}%` }} />
+        </span>
       </button>
       {onClose && (
         <button

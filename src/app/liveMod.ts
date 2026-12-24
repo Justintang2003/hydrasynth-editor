@@ -11,15 +11,13 @@
 //     and keytrack are summed into one normalized offset per parameter.
 import { choicesOf, formatValue } from '../params/display'
 import { PARAM_BY_KEY, param, type Patch } from '../params/patch'
-import { curveAt, envelopeShape, lfoDelaySeconds, lfoFadeSeconds, lfoRateHz, quantizeLfoValue } from '../ui/shapes'
+import { curveAt, envelopeShape, getDrawBpm, lfoDelaySeconds, lfoFadeSeconds, lfoRateHz, quantizeLfoValue, setDrawBpm } from '../ui/shapes'
 import { DESTINATION_KEYS, MACROS, MACRO_SLOTS, MATRIX_ROUTES } from '../ui/modDestinations'
-import { onLiveMidi, type LiveMidiMsg } from '../midi/maxBridge'
+import { onLiveMidi, onLiveTempo, type LiveMidiMsg } from '../midi/maxBridge'
 import { useEditor } from './store'
 
 const QUANT = 1024
 const TICK_MS = 33
-/** Tempo assumed for BPM-synced envelopes / LFOs (Live's tempo is not sent to jweb). */
-const BPM = 120
 
 type EnvPhase = 'idle' | 'delay' | 'attack' | 'hold' | 'decay' | 'sustain' | 'release'
 interface EnvState {
@@ -72,12 +70,20 @@ let sustainPedal = false
 interface NoteLiveState {
   vel: number
   polyAt: number
+  ch: number
+  mpeX: number
+  mpeY: number
+  mpeYStart: number | null
 }
 const noteState = new Map<number, NoteLiveState>()
+const channelNote = new Map<number, number>()
 let focusNote = 60
 let lastOffVel = 0
 let aftertouch = 0
 let pitchBend = 0
+let mpeX = 0
+let mpeYAbs = 0
+let mpeYRel = 0
 const cc = new Float32Array(128)
 
 let snapshot = new Map<string, number>()
@@ -103,7 +109,7 @@ function parseMsS(s: string): number {
  */
 function parseDivisionSeconds(s: string, mode: 'env' | 'lfo'): number {
   const t = s.trim()
-  const beat = 60 / BPM
+  const beat = 60 / getDrawBpm()
   const plain = /^(\d+)$/.exec(t)
   if (plain) {
     const n = Math.max(1, Number(plain[1]))
@@ -433,6 +439,9 @@ function sourceValue(src: number): number {
   if (/Mod Wheel/i.test(label)) return cc[1] / 127
   if (/Chan Aftertouch/i.test(label)) return aftertouch
   if (/Poly Aftertouch/i.test(label)) return focus?.polyAt ?? 0
+  if (/MPE-X/i.test(label)) return focus?.mpeX ?? mpeX
+  if (/MPE-Y\s*Absolute/i.test(label)) return focus?.mpeY ?? mpeYAbs
+  if (/MPE-Y\s*Relative/i.test(label)) return focus && focus.mpeYStart !== null ? Math.max(-1, Math.min(1, focus.mpeY - focus.mpeYStart)) : mpeYRel
   if (/Note-On Vel/i.test(label)) return focus?.vel ?? 0
   if (/Note-Off Vel/i.test(label)) return lastOffVel
   if (/Expression Ped/i.test(label)) return cc[11] / 127
@@ -557,6 +566,11 @@ function tick(nowSec: number) {
             const next = rawCycle >= 1 ? 0 : Math.max(0, rawCycle)
             if (next !== lfoPhase[i]) visualChanged = true
             lfoPhase[i] = next
+          } else if (trigSync !== 2) {
+            // Delayed triggered LFOs derive phase from elapsed time so crossing the Delay
+            // boundary keeps the overshoot instead of restarting at 0 for that tick.
+            lfoPhase[i] = Math.max(0, lfoElapsed[i] - spec.delay) * spec.hz
+            visualChanged = true
           } else {
             lfoPhase[i] += dt * spec.hz
             visualChanged = true
@@ -617,6 +631,11 @@ function start() {
   if (!midiBound) {
     midiBound = true
     onLiveMidi(handleLiveMidi)
+    // Live's transport tempo forwarded by the Max for Live bridge.
+    onLiveTempo((bpm) => {
+      setDrawBpm(bpm)
+      emit()
+    })
   }
   if (timer !== null) return
   lastTick = engineNow()
@@ -720,9 +739,10 @@ export function getEnvLiveState(index: number): { phase: EnvPhase; level: number
       playhead = envStageX(patch, index, st.phase, progress)
     }
   }
+  const level = patch && st.phase !== 'idle' ? quantizeEnv(st.level, envSpec(patch, index).quantize) : st.level
   return {
     phase: st.phase,
-    level: st.level,
+    level,
     progress: Math.max(0, Math.min(1, progress)),
     playhead: Math.max(0, Math.min(1, playhead)),
   }
@@ -787,7 +807,7 @@ function handleLiveMidi(msg: LiveMidiMsg) {
       held.add(pitch)
       focusNote = pitch
       // A newly played note becomes the focus; its poly AT starts at 0 until pressure arrives.
-      noteState.set(pitch, { vel: Math.min(1, vel / 127), polyAt: 0 })
+      noteState.set(pitch, { vel: Math.min(1, vel / 127), polyAt: 0, ch: 0, mpeX: 0, mpeY: cc[74] / 127, mpeYStart: null })
       triggerGate(!wasHeld)
     }
   } else if (msg.kind === 'cc') {
@@ -817,7 +837,7 @@ function handleLiveMidi(msg: LiveMidiMsg) {
     const pressure = Math.max(0, Math.min(1, msg.b / 127))
     const rec = noteState.get(key)
     if (rec) rec.polyAt = pressure
-    else noteState.set(key, { vel: 0, polyAt: pressure })
+    else noteState.set(key, { vel: 0, polyAt: pressure, ch: 0, mpeX: 0, mpeY: 0, mpeYStart: null })
   } else if (msg.kind === 'bend') {
     // Max's default [midiparse] outlet 5 emits 7-bit pitch bend 0..127 (center 64) with b=0.
     // Also handle 14-bit (lsb, msb), unsigned 0..16383, and signed -8192..8191 (@hires).
@@ -832,6 +852,75 @@ function handleLiveMidi(msg: LiveMidiMsg) {
       norm = msg.a >= 64 ? (msg.a - 64) / 63 : (msg.a - 64) / 64
     }
     pitchBend = Math.max(-1, Math.min(1, norm))
+  }
+}
+
+/**
+ * Feeds a raw Web MIDI channel message (Note On/Off, Poly AT, CC, Channel AT, Pitch Bend)
+ * from the browser transport into the live modulation engine, preserving MIDI channels for
+ * MPE (per-channel Pressure, Pitch Bend as MPE-X, CC 74 as MPE-Y) and Poly Aftertouch.
+ */
+export function ingestRawMidi(data: Uint8Array) {
+  if (!data || data.length < 2) return
+  const status = data[0] & 0xf0
+  if (status < 0x80 || status >= 0xf0) return
+  const ch = data[0] & 0x0f
+  const d1 = data[1] & 0x7f
+  const d2 = data.length > 2 ? data[2] & 0x7f : 0
+  if (status === 0x80) {
+    lastOffVel = Math.max(0, Math.min(1, d2 / 127))
+    if (channelNote.get(ch) === d1) channelNote.delete(ch)
+    handleLiveMidi({ kind: 'note', a: d1, b: 0 })
+  } else if (status === 0x90) {
+    if (d2 === 0) {
+      lastOffVel = 0
+      if (channelNote.get(ch) === d1) channelNote.delete(ch)
+      handleLiveMidi({ kind: 'note', a: d1, b: 0 })
+    } else {
+      channelNote.set(ch, d1)
+      handleLiveMidi({ kind: 'note', a: d1, b: d2 })
+      const rec = noteState.get(d1)
+      if (rec) rec.ch = ch
+    }
+  } else if (status === 0xa0) {
+    handleLiveMidi({ kind: 'polyat', a: d1, b: d2 })
+  } else if (status === 0xb0) {
+    if (d1 === 74) {
+      const y = d2 / 127
+      mpeYAbs = y
+      mpeYRel = Math.max(-1, Math.min(1, (d2 - 64) / 64))
+      const note = channelNote.get(ch)
+      if (note !== undefined) {
+        const rec = noteState.get(note)
+        if (rec) {
+          if (rec.mpeYStart === null) rec.mpeYStart = y
+          rec.mpeY = y
+        }
+      }
+    }
+    handleLiveMidi({ kind: 'cc', a: d1, b: d2 })
+  } else if (status === 0xd0) {
+    const pressure = Math.max(0, Math.min(1, d1 / 127))
+    // In MPE mode (e.g. Osmose), per-note pressure arrives as Channel AT on the note's channel.
+    const note = channelNote.get(ch)
+    if (note !== undefined) {
+      const rec = noteState.get(note)
+      if (rec) rec.polyAt = pressure
+    }
+    handleLiveMidi({ kind: 'at', a: d1, b: 0 })
+  } else if (status === 0xe0) {
+    const raw14 = d1 + (d2 << 7)
+    const norm = Math.max(-1, Math.min(1, (raw14 - 8192) / 8192))
+    mpeX = norm
+    const note = channelNote.get(ch)
+    if (note !== undefined) {
+      const rec = noteState.get(note)
+      if (rec) rec.mpeX = norm
+    }
+    // Only update global pitch wheel for manager/non-MPE channels or when no per-note map exists.
+    if (ch === 0 || note === undefined || note === focusNote) {
+      pitchBend = norm
+    }
   }
 }
 
@@ -850,11 +939,15 @@ export const __liveModTest = {
     lfoRunning.fill(false)
     held.clear()
     noteState.clear()
+    channelNote.clear()
     sustainPedal = false
     focusNote = 60
     lastOffVel = 0
     aftertouch = 0
     pitchBend = 0
+    mpeX = 0
+    mpeYAbs = 0
+    mpeYRel = 0
     cc.fill(0)
     lastTick = null
   },

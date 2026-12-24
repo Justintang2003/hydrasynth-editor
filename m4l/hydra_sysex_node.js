@@ -146,6 +146,7 @@ const MIME = {
 
 let server = null;
 let serverUrl = "";
+let liveTempo = null;
 let bridgeProc = null;
 let bridgeReady = false;
 let bridgePortName = "";
@@ -378,6 +379,7 @@ function handleWsUpgrade(req, socket) {
             ? { type: "status", status: "ready", port: bridgePortName || DEFAULT_PORT_NAME }
             : { type: "status", status: "waiting", port: "" }
     ));
+    if (liveTempo !== null) wsSendText(socket, JSON.stringify({ type: "tempo", bpm: liveTempo }));
     let buf = Buffer.alloc(0);
     socket.on("data", (chunk) => {
         buf = Buffer.concat([buf, chunk]);
@@ -634,6 +636,14 @@ maxApi.addHandler("restart_bridge", () => {
 maxApi.addHandler("get_url", () => {
     if (serverUrl) maxApi.outlet("url", serverUrl);
     else startStaticServer();
+});
+
+// Live's project tempo from the Max patch (LOM live_set tempo) -> WebSocket -> BPM-synced timing.
+maxApi.addHandler("live_tempo", (bpm) => {
+    const value = Number(bpm);
+    if (!Number.isFinite(value) || value < 1 || value > 1000) return;
+    liveTempo = value;
+    wsBroadcast({ type: "tempo", bpm: value });
 });
 
 // Live track MIDI (notes / CC / aftertouch / pitch bend) -> WebSocket -> live modulation rings.

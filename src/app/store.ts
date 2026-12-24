@@ -1,9 +1,11 @@
 import { create } from 'zustand'
 import { noteOff, noteOn, sleep } from '../midi/channel'
 import { findHydrasynth, requestWebMidi, webMidiTransport } from '../midi/transport'
+import { attachMidiRouter, disposeMidiRouter, syncMidiRouter } from '../midi/midiRouter'
 import { isMaxJweb, maxBridgeTransport, onMaxBridgeStatus, onPatchMetaCache, requestMaxBridgeStatus, sendPatchMetaCache } from '../midi/maxBridge'
 import { portDisplayName } from '../midi/portName'
 import { pulseModHoverSource } from './modHover'
+import { ingestRawMidi } from './liveMod'
 import { initPatchBytes } from '../params/initPatch'
 import { Patch } from '../params/patch'
 import { decodeMessage } from '../sysex/codec'
@@ -148,6 +150,7 @@ interface EditorState {
 }
 
 let session: HydrasynthSession | null = null
+let unsubLiveMidi: (() => void) | null = null
 /** Patches read by the current backup run (kept across a stop, so Continue reads only the rest). */
 let backupHave = new Map<string, StoredPatch>()
 let backupAbort: AbortController | null = null
@@ -457,19 +460,31 @@ export const useEditor = create<EditorState>((set, get) => ({
       const editedOffline = offlineRevision !== null && previous !== null && previous.revision !== offlineRevision
       offlineRevision = null
       patchSync?.dispose()
+      unsubLiveMidi?.()
+      unsubLiveMidi = null
+      disposeMidiRouter()
       session?.dispose()
       freshNameBanks.clear()
-      session = new HydrasynthSession(webMidiTransport(ports), { timeoutMs: 3000 })
+      const webTransport = webMidiTransport(ports)
+      attachMidiRouter(access, ports.input, ports.output, ingestRawMidi)
+      session = new HydrasynthSession(webTransport, { timeoutMs: 3000 })
       // The synth's USB port can vanish (a long run of dumps did that once): say so, stop what
       // runs, and keep editing offline until the next connect.
       access.onstatechange = (e) => {
         const port = (e as MIDIConnectionEvent).port
+        if (port && port.type === 'input' && port.id !== ports.input.id) {
+          syncMidiRouter()
+          return
+        }
         if (!port || port.state !== 'disconnected' || (port.id !== ports.input.id && port.id !== ports.output.id)) return
         if (get().connection.status !== 'connected') return
         access.onstatechange = null
         backupAbort?.abort()
         restoreAbort?.abort()
         patchSync?.dispose()
+        unsubLiveMidi?.()
+        unsubLiveMidi = null
+        disposeMidiRouter()
         session?.dispose()
         patchSync = null
         session = null

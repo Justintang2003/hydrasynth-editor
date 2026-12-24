@@ -4,8 +4,16 @@
 import { formatValue } from '../params/display'
 import { param, type Patch } from '../params/patch'
 
-/** BPM-synced times are drawn as if at this tempo. */
+/** Default tempo for BPM-synced times (web version; Max for Live forwards Live's tempo). */
 export const DRAW_BPM = 120
+let activeBpm = DRAW_BPM
+export function getDrawBpm(): number {
+  return activeBpm
+}
+export function setDrawBpm(bpm: number): void {
+  const n = Number(bpm)
+  if (Number.isFinite(n) && n >= 1 && n <= 1000) activeBpm = n
+}
 
 /** A displayed time in seconds: "0ms", "448ms", "2.17s", or a synced "1/16 D", "1/2 T", "64" (whole notes). */
 export function displayedSeconds(text: string): number {
@@ -13,7 +21,7 @@ export function displayedSeconds(text: string): number {
   let m: RegExpMatchArray | null
   if ((m = t.match(/^([\d.]+)\s*ms$/))) return Number(m[1]) / 1000
   if ((m = t.match(/^([\d.]+)\s*s$/))) return Number(m[1])
-  const beat = 60 / DRAW_BPM
+  const beat = 60 / activeBpm
   if ((m = t.match(/^(\d+)\/(\d+)\s*([DT])?$/))) {
     const wholeNotes = Number(m[1]) / Number(m[2])
     const dotted = m[3] === 'D' ? 1.5 : m[3] === 'T' ? 2 / 3 : 1
@@ -192,7 +200,7 @@ export const lfoLevel = (patch: Patch, lfo: number, valueOf?: ParamValueFn) => {
   return Math.max(0, Math.min(1, get(`lfo${lfo}level`) / 1024))
 }
 
-/** Seconds the LFO picture spans when its Rate fits in it: 2 s at the 120 BPM drawing tempo. */
+/** Seconds the LFO picture spans when its Rate fits in it: 2 s at the default 120 BPM tempo. */
 export const LFO_WINDOW = 2
 /** Readability cap on cycles in one picture; past it faster Rates share the same dense view. */
 export const LFO_MAX_CYCLES = 16
@@ -204,7 +212,7 @@ export const LFO_MAX_CYCLES = 16
  */
 function lfoRateDivisionSeconds(text: string): number {
   const t = text.trim()
-  const beat = 60 / DRAW_BPM
+  const beat = 60 / activeBpm
   let m: RegExpMatchArray | null
   if ((m = t.match(/^(\d+)\/(\d+)\s*([DT])?$/))) {
     const wholeNotes = Number(m[1]) / Number(m[2])
@@ -277,7 +285,7 @@ export interface LfoShape {
 /**
  * The LFO's picture on a time axis: flat during Delay, amplitude ramp during Fade In, then
  * full swing scaled by Level, at the actual Rate (free Hz or BPM-synced division). The window
- * is 2 s at 120 BPM, widened for slow Rates or a long Delay / Fade In so at least a whole
+ * is 2 s at the default 120 BPM, widened for slow Rates or a long Delay / Fade In so at least a whole
  * cycle is visible after the fade completes; past LFO_MAX_CYCLES the drawn cycles are capped.
  * One-Shot draws a single cycle, then holds the value it ended on. Trig Sync only decides
  * when the LFO re-triggers, which a still picture cannot show.
@@ -301,8 +309,8 @@ export function lfoShape(patch: Patch, lfo: number, valueOf?: ParamValueFn): Lfo
 
   const wave = Math.round(get(`${p}wave`))
   const steps = wave === STEP ? Math.max(2, Math.min(64, Math.round(get(`${p}steps`)))) : 0
-  const perCycle = Math.max(64, steps * 2)
-  const N = Math.min(1024, Math.max(120, Math.ceil(cycles * perCycle)))
+  const perCycle = Math.max(48, steps * 2)
+  const N = Math.min(384, Math.max(96, Math.ceil(cycles * perCycle)))
 
   const envelope = (t: number) => {
     if (t < delay) return 0

@@ -11,6 +11,7 @@ import {
   lfoFadeSeconds,
   lfoRateHz,
   lfoShape,
+  setDrawBpm,
   type Point,
 } from '../src/ui/shapes'
 import { fixtureBytes } from './fakeSynth'
@@ -236,5 +237,18 @@ describe('shapes for the display', () => {
     const q5 = lfoShape(p, 1)
     const ys5 = q5.points.map((pt) => Number(pt.y.toFixed(2)))
     expect(new Set(ys5).size).toBe(5)
+  })
+
+  it('uses the live transport BPM for synced times and LFO rate', () => {
+    const p = lfo()
+    p.set('lfo1bpmsync', 1)
+    p.set('lfo1ratesyncon', 13) // 1/4 note
+    setDrawBpm(60)
+    expect(displayedSeconds('1/4')).toBeCloseTo(1)
+    expect(lfoRateHz(p, 1)).toBeCloseTo(1)
+    setDrawBpm(120)
+    expect(displayedSeconds('1/4')).toBeCloseTo(0.5)
+    expect(lfoRateHz(p, 1)).toBeCloseTo(2)
+    setDrawBpm(120)
   })
 })

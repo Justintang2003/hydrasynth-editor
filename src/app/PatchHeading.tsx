@@ -11,7 +11,8 @@ export function PatchHeading() {
   const dirty = useEditor((s) => !!s.sync?.dirty)
   const demo = useEditor((s) => s.connection.status === 'demo')
   // After a lost port the patch stays editable, but writing waits for the next connect.
-  const connected = useEditor((s) => s.connection.status === 'connected')
+  const connection = useEditor((s) => s.connection.status)
+  const connected = connection === 'connected'
   const setName = useEditor((s) => s.setName)
   const busy = useEditor((s) => !!s.sync?.busy)
   const lastSlot = useEditor((s) => s.lastSlot)
@@ -38,6 +39,13 @@ export function PatchHeading() {
         {tag}
       </span>
       <input className="patch-heading__name" aria-label="Patch name" maxLength={16} value={patch.name} onChange={(e) => setName(e.target.value)} />
+      <span
+        className={`patch-heading__sync is-${connection === 'connected' ? 'live' : connection === 'demo' ? 'demo' : connection === 'connecting' ? 'busy' : 'offline'}`}
+        title={demo ? 'Demo patch — nothing is sent to a synth' : connection === 'connected' ? 'Connected to the synth' : 'Not connected to a synth'}
+      >
+        <span className="patch-heading__dot" aria-hidden="true" />
+        {demo ? 'Demo' : connection === 'connected' ? 'Live' : connection === 'connecting' ? 'Connecting' : 'Offline'}
+      </span>
       {/* Its room always kept, so the heading doesn't shift when it appears. */}
       <span className="edited-mark" title="Edited, not written" aria-hidden={!dirty} style={{ visibility: dirty ? 'visible' : 'hidden' }}>
         Edited<span className="visually-hidden">, not written</span>

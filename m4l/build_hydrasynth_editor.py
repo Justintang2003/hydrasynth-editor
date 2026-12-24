@@ -241,6 +241,19 @@ def build():
     p.connect(prep_bs, 0, send_jweb, 0)
     p.connect(prep_bs, 0, ui, 0)
 
+    # Live project tempo (LOM live_set tempo) -> node -> jweb for BPM-synced ENV/LFO timing.
+    live_path = p.newobj("live.path live_set", 700, 250, 130, 22, numinlets=1, numoutlets=3, outlettype=["", "", ""])
+    tempo_t = p.newobj("t b l", 840, 250, 54, 22, numinlets=1, numoutlets=2, outlettype=["", ""])
+    tempo_prop = p.message("property tempo", 840, 278, 100, 22)
+    live_obs = p.newobj("live.observer", 700, 306, 120, 22, numinlets=2, numoutlets=2, outlettype=["", ""])
+    prep_tempo = p.newobj("prepend live_tempo", 700, 338, 132, 22, numinlets=1, numoutlets=1, outlettype=[""])
+    p.connect(live_path, 0, tempo_t, 0)
+    p.connect(tempo_t, 0, tempo_prop, 0)
+    p.connect(tempo_prop, 0, live_obs, 0)
+    p.connect(tempo_t, 1, live_obs, 1)
+    p.connect(live_obs, 0, prep_tempo, 0)
+    p.connect(prep_tempo, 0, node, 0)
+
     # Receive messages from jweb -> node.script
     recv_jweb = p.newobj("receive hydra_ed_from_jweb", 480, 20, 165, 22, numinlets=0, numoutlets=1, outlettype=[""])
     rt_jweb = p.newobj("route midi_send bridge_status_req", 480, 56, 205, 22, numinlets=1, numoutlets=3, outlettype=["", "", ""])

@@ -10,8 +10,14 @@ export const DESIGN_H = 962
 
 let uiScale = 1
 
-/** Current zoom factor of the app root (1 when window-fit is off). */
-export const getUiScale = () => uiScale
+/** Current zoom factor of the app root (reads live inline zoom so side drawers stay aligned). */
+export const getUiScale = () => {
+  if (typeof document !== 'undefined') {
+    const z = Number.parseFloat(document.querySelector<HTMLElement>('.app')?.style.zoom || '')
+    if (Number.isFinite(z) && z > 0) return z
+  }
+  return uiScale
+}
 
 export interface WindowFit {
   active: boolean
@@ -42,20 +48,29 @@ export function computeWindowFit(): WindowFit {
 }
 
 /** Viewport rect (getBoundingClientRect) -> coordinates inside the zoomed app. */
-export const toUiRect = (r: { left: number; top: number; right: number; bottom: number; width: number; height: number }) => ({
-  left: r.left / uiScale,
-  top: r.top / uiScale,
-  right: r.right / uiScale,
-  bottom: r.bottom / uiScale,
-  width: r.width / uiScale,
-  height: r.height / uiScale,
-})
+export const toUiRect = (r: { left: number; top: number; right: number; bottom: number; width: number; height: number }) => {
+  const s = getUiScale()
+  return {
+    left: r.left / s,
+    top: r.top / s,
+    right: r.right / s,
+    bottom: r.bottom / s,
+    width: r.width / s,
+    height: r.height / s,
+  }
+}
 
 /** Visible viewport size in the zoomed app's own CSS pixels. */
-export const uiViewport = () => ({
-  width: window.innerWidth / uiScale,
-  height: window.innerHeight / uiScale,
-})
+export const uiViewport = () => {
+  const s = getUiScale()
+  return {
+    width: window.innerWidth / s,
+    height: window.innerHeight / s,
+  }
+}
 
 /** Viewport pointer position (clientX/clientY) -> coordinates inside the zoomed app. */
-export const toUiPoint = (x: number, y: number) => ({ x: x / uiScale, y: y / uiScale })
+export const toUiPoint = (x: number, y: number) => {
+  const s = getUiScale()
+  return { x: x / s, y: y / s }
+}

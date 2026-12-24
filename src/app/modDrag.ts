@@ -146,6 +146,9 @@ function titleOf(key: string): string {
 }
 
 function markTargets(source: DragSource, patch: PatchLike) {
+  // Drag/pick has started: clear armed source highlights so dual-role controls (Macros)
+  // don't show both .mod-source-ok (outer wrapper) and .mod-drop-ok (inner param shell).
+  clearSources()
   const blocked = capacityBlock(source, patch) !== null
   document.querySelectorAll<HTMLElement>('.param-shell[data-param]').forEach((el) => {
     el.classList.remove('mod-drop-ok', 'mod-drop-hover', 'mod-drop-bad')
@@ -419,4 +422,235 @@ export function labelPosition(to: { x: number; y: number }, text: string) {
   const left = Math.max(6, Math.min(to.x + 14, vp.width - w - 6))
   const top = Math.max(6, Math.min(to.y + 14, vp.height - 30))
   return { left, top }
+}
+
+export interface AnimateModRouteOptions {
+  source: DragSource
+  targetKey: string
+  /** Raw patch depth value (0..1024, where 512 is centre/zero). Defaults to CENTER_DEPTH. */
+  depth?: number
+  /** Duration of the slow cable draw animation in ms. Defaults to 1500 ms. */
+  durationMs?: number
+  /** Optional undo group label. */
+  label?: string
+  /** Exact matrix route (1-32) when known, so multi-source destinations update only this source. */
+  route?: number
+  /** Exact macro assignment slot (1-8) when known. */
+  slot?: number
+  /** Optional cancellation check (Tutor stop / patch switch). */
+  shouldAbort?: () => boolean
+}
+
+export interface AnimateModRouteResult {
+  route?: number
+  slot?: number
+  depth: number
+  source: string
+  targetKey: string
+  cancelled?: boolean
+}
+
+function findSourceElement(source: DragSource): HTMLElement | null {
+  const token = `${source.kind}:${source.id}`
+  const els = document.querySelectorAll<HTMLElement>('[data-mod-source]')
+  for (const el of els) {
+    const tokens = (el.dataset.modSource ?? '').split(/\s+/).filter(Boolean)
+    if (tokens.includes(token)) return el
+  }
+  return null
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms))
+}
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+}
+
+/**
+ * Programmatically demonstrate creating a modulation route on the Overview dashboard:
+ * arms the top-right Mod button, highlights sources and valid destinations, slowly draws
+ * the dashed bezier cable from source to target, briefly holds so the user can read the
+ * route label, and then commits the route/depth as a single undo step.
+ */
+export async function animateModRoute(opts: AnimateModRouteOptions): Promise<AnimateModRouteResult> {
+  const st = useEditor.getState()
+  const patch = st.sync?.patch
+  if (!patch) throw new Error('No active patch loaded')
+
+  const dest = destinationOf(opts.targetKey)
+  if (dest === undefined) throw new Error(`Parameter "${opts.targetKey}" is not modulatable`)
+
+  // Updating an existing assignment should redraw its cable and tweak its depth rather than
+  // consume a fresh route/slot (and must work even when the matrix/macro is already full).
+  let existingRoute: number | undefined
+  let existingSlot: number | undefined
+  if (opts.source.kind === 'matrix') {
+    // Prefer the exact route named by the Tutor action (important when several sources drive
+    // the same destination: only that route's depth may change).
+    if (
+      opts.route &&
+      opts.route >= 1 &&
+      opts.route <= 32 &&
+      patch.get(`modmatrix${opts.route}modsource`) === opts.source.id &&
+      patch.get(`modmatrix${opts.route}modtarget`) === dest
+    ) {
+      existingRoute = opts.route
+    }
+    if (existingRoute === undefined) {
+      for (let r = 1; r <= 32; r++) {
+        if (patch.get(`modmatrix${r}modsource`) === opts.source.id && patch.get(`modmatrix${r}modtarget`) === dest) {
+          existingRoute = r
+          break
+        }
+      }
+    }
+  } else {
+    if (opts.slot && opts.slot >= 1 && opts.slot <= 8 && patch.get(`macro${opts.source.id}target${opts.slot}`) === dest) {
+      existingSlot = opts.slot
+    }
+    if (existingSlot === undefined) {
+      for (let s = 1; s <= 8; s++) {
+        if (patch.get(`macro${opts.source.id}target${s}`) === dest) {
+          existingSlot = s
+          break
+        }
+      }
+    }
+  }
+  const existing = existingRoute !== undefined || existingSlot !== undefined
+
+  const block = existing ? null : capacityBlock(opts.source, patch)
+  if (block) throw new Error(block)
+
+  const srcEl = findSourceElement(opts.source)
+  const dstEl = document.querySelector<HTMLElement>(`.param-shell[data-param="${CSS.escape(opts.targetKey)}"]`)
+  if (!srcEl || !dstEl) {
+    throw new Error(
+      `Control not visible on Overview (missing ${!srcEl ? `source ${opts.source.kind}:${opts.source.id}` : `target ${opts.targetKey}`}) — switch to Overview tab first`,
+    )
+  }
+
+  if (state) cleanup()
+
+  const scale = getUiScale() || 1
+  const srcRect = srcEl.getBoundingClientRect()
+  const dstRect = dstEl.getBoundingClientRect()
+  const from = { x: (srcRect.left + srcRect.width / 2) / scale, y: (srcRect.top + srcRect.height / 2) / scale }
+  const to = { x: (dstRect.left + dstRect.width / 2) / scale, y: (dstRect.top + dstRect.height / 2) / scale }
+
+  const route = opts.source.kind === 'matrix' ? (existingRoute ?? freeRoute(patch)) : undefined
+  const requestedSlot =
+    opts.source.kind === 'macro' &&
+    opts.slot &&
+    opts.slot >= 1 &&
+    opts.slot <= 8 &&
+    !patch.get(`macro${opts.source.id}target${opts.slot}`)
+      ? opts.slot
+      : undefined
+  const slot = opts.source.kind === 'macro' ? (existingSlot ?? requestedSlot ?? freeMacroSlot(patch, opts.source.id)) : undefined
+  const depthKey =
+    opts.source.kind === 'matrix' && route !== undefined
+      ? `modmatrix${route}depth`
+      : opts.source.kind === 'macro' && slot !== undefined
+        ? `macro${opts.source.id}depth${slot}`
+        : null
+  const initialDepth = depthKey ? (existing ? patch.get(depthKey) : CENTER_DEPTH) : CENTER_DEPTH
+  const where = opts.source.kind === 'matrix' ? `Route ${route}` : `Macro ${opts.source.id} · slot ${slot}`
+  const title = titleOf(opts.targetKey)
+  const finalDepth = typeof opts.depth === 'number' ? Math.max(0, Math.min(1024, Math.round(opts.depth))) : CENTER_DEPTH
+  const durationMs = Math.max(200, Math.min(6000, Math.round(opts.durationMs ?? 1500)))
+
+  // Step 1: Arm Mod button so user sees the mode activate and sources light up.
+  armMod()
+  await sleep(280)
+  if (opts.shouldAbort?.()) {
+    cleanup()
+    return { route, slot, depth: finalDepth, source: opts.source.label, targetKey: opts.targetKey, cancelled: true }
+  }
+
+  // Step 2: Highlight valid target knobs and start drawing the dashed cable.
+  sourceEl = srcEl
+  markTargets(opts.source, patch)
+  document.documentElement.classList.add('mod-dragging')
+  state = { source: opts.source, from, to: from, hover: null, blocked: null, picking: false }
+  notify()
+
+  let cableAborted = false
+  await new Promise<void>((resolve) => {
+    const start = performance.now()
+    const tick = (now: number) => {
+      if (opts.shouldAbort?.()) {
+        cableAborted = true
+        resolve()
+        return
+      }
+      const rawT = Math.min(1, (now - start) / durationMs)
+      const t = easeInOutCubic(rawT)
+      const cur = {
+        x: from.x + (to.x - from.x) * t,
+        y: from.y + (to.y - from.y) * t,
+      }
+      const nearEnd = rawT >= 0.9
+      if (nearEnd) {
+        dstEl.classList.add('mod-drop-hover')
+        hoveredEl = dstEl
+      }
+      state = {
+        source: opts.source,
+        from,
+        to: cur,
+        hover: nearEnd ? { key: opts.targetKey, text: `${opts.source.label} → ${title} · ${where}`, status: 'ok' } : null,
+        blocked: null,
+        picking: false,
+      }
+      notify()
+      if (rawT < 1) requestAnimationFrame(tick)
+      else resolve()
+    }
+    requestAnimationFrame(tick)
+  })
+  if (cableAborted) {
+    cleanup()
+    return { route, slot, depth: finalDepth, source: opts.source.label, targetKey: opts.targetKey, cancelled: true }
+  }
+
+  // Step 3: Briefly hold on the completed cable so the user can see the route label.
+  await sleep(380)
+  if (opts.shouldAbort?.()) {
+    cleanup()
+    return { route, slot, depth: finalDepth, source: opts.source.label, targetKey: opts.targetKey, cancelled: true }
+  }
+
+  // Step 4: Commit the assignment with the starting depth as one undo step, then let the
+  // destination's depth dot / hover card animate up to the requested depth.
+  const latestSt = useEditor.getState()
+  const latestPatch = latestSt.sync?.patch
+  if (latestPatch) {
+    const undoLabel =
+      opts.label ??
+      (opts.source.kind === 'matrix'
+        ? `Modulate ${title} with ${opts.source.label}`
+        : `Assign ${opts.source.label} → ${title}`)
+    if (opts.source.kind === 'matrix' && route !== undefined) {
+      latestSt.grouped(undoLabel, () => {
+        latestSt.set(`modmatrix${route}modsource`, opts.source.id)
+        latestSt.set(`modmatrix${route}modtarget`, dest)
+        latestSt.set(`modmatrix${route}depth`, initialDepth)
+      })
+    } else if (opts.source.kind === 'macro' && slot !== undefined) {
+      latestSt.grouped(undoLabel, () => {
+        latestSt.set(`macro${opts.source.id}target${slot}`, dest)
+        latestSt.set(`macro${opts.source.id}depth${slot}`, initialDepth)
+      })
+    }
+  }
+
+  cleanup()
+
+  if (depthKey) {
+    useEditor.getState().set(depthKey, finalDepth)
+  }
+  return { route, slot, depth: finalDepth, source: opts.source.label, targetKey: opts.targetKey }
 }

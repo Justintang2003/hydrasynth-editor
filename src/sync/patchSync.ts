@@ -88,6 +88,7 @@ export class PatchSync {
   /** While open() downloads a slot: editor edits are dropped. */
   private opening = false
   private channel: number
+  private synthChangedRaf: number | null = null
 
   private readonly stopListening: () => void
 
@@ -239,7 +240,8 @@ export class PatchSync {
       else needsFullSend = true
     }
     if (needsFullSend) this.scheduleFullSend()
-    this.changed()
+    if (from === 'synth') this.scheduleSynthChanged()
+    else this.changed()
   }
 
   setName(name: string) {
@@ -326,6 +328,7 @@ export class PatchSync {
   dispose() {
     this.stopListening()
     this.cancelFullSend()
+    this.cancelSynthChanged()
     this.queue.clear()
     this.listeners.clear()
   }
@@ -362,6 +365,28 @@ export class PatchSync {
     const bytes = this.requirePatch().bytes
     const dirty = !this.baseline || bytes.some((b, i) => b !== this.baseline![i])
     this.update({ dirty })
+  }
+
+  /** Coalesce rapid incoming hardware NRPN bursts to at most one React re-render per animation frame. */
+  private scheduleSynthChanged() {
+    if (this.synthChangedRaf !== null) return
+    const flush = () => {
+      this.synthChangedRaf = null
+      if (!this.state.patch) return
+      this.changed()
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      this.synthChangedRaf = requestAnimationFrame(flush)
+    } else {
+      this.synthChangedRaf = window.setTimeout(flush, 16)
+    }
+  }
+
+  private cancelSynthChanged() {
+    if (this.synthChangedRaf === null) return
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.synthChangedRaf)
+    else window.clearTimeout(this.synthChangedRaf)
+    this.synthChangedRaf = null
   }
 
   private liveNrpn(def: ParamDef): boolean {
