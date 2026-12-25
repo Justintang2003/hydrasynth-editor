@@ -155,7 +155,7 @@ export function lfoAt(patch: Patch, lfo: number, c: number, valueOf?: ParamValue
       raw = u < 0.5 ? 1 : -1
       break
     case PULSE_27:
-      raw = u < 0.27 ? 1 : -1
+      raw = u < 0.60 ? 1 : -1
       break
     case PULSE_13:
       raw = u < 0.13 ? 1 : -1

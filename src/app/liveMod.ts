@@ -386,7 +386,7 @@ function lfoValue(patch: Patch, i: number, cycles: number, spec: ReturnType<type
       v = p < 0.5 ? 1 : -1
       break
     case 5:
-      v = p < 0.27 ? 1 : -1
+      v = p < 0.60 ? 1 : -1
       break
     case 6:
       v = p < 0.13 ? 1 : -1
