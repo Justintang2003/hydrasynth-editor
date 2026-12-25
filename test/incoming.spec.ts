@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { incomingParser } from '../src/midi/incoming'
 import { decodeNrpn, encodeNrpn, nrpnBytes } from '../src/params/nrpn'
 import { PARAM_BY_KEY, param } from '../src/params/patch'
 import { HydrasynthSession } from '../src/sysex/session'
@@ -44,6 +45,56 @@ describe('decodeNrpn', () => {
     expect(decodeNrpn(8064, 3072, none)).toMatchObject({ def: { key: 'env1delaysyncon' }, value: 0 })
     expect(decodeNrpn(7299, 477, none)).toMatchObject({ def: { key: 'arpgate' }, value: 93 })
     expect(decodeNrpn(8151, 0, none)).toBeNull() // sent with a patch change; not a param
+  })
+})
+
+function sendNrpn(parser: (m: Uint8Array) => void, channel: number, number: number, value: number) {
+  const bytes = nrpnBytes(channel, { param: number, value })
+  for (let i = 0; i < bytes.length; i += 3) parser(Uint8Array.from(bytes.slice(i, i + 3)))
+}
+
+describe('incomingParser NRPN framing', () => {
+  it('fires on a complete CC 99/98/6/38 frame and supports consecutive same-param data updates', () => {
+    const events: Array<[number, number]> = []
+    const parser = incomingParser(() => 1, { nrpn: (p, v) => events.push([p, v]), program: () => {} })
+    sendNrpn(parser, 1, 8232, 1280)
+    expect(events).toEqual([[8232, 1280]])
+    // Same parameter updated again with only Data Entry MSB/LSB (99/98 omitted).
+    const second = nrpnBytes(1, { param: 8232, value: 1528 })
+    for (let i = 6; i < second.length; i += 3) parser(Uint8Array.from(second.slice(i, i + 3)))
+    expect(events).toEqual([[8232, 1280], [8232, 1528]])
+  })
+
+  it('drops stale data bytes after a complete frame, on CC 6 only, and on a new parameter selection without CC 6', () => {
+    const events: Array<[number, number]> = []
+    const parser = incomingParser(() => 1, { nrpn: (p, v) => events.push([p, v]), program: () => {} })
+    sendNrpn(parser, 1, 8232, 1280)
+    expect(events).toHaveLength(1)
+
+    // A lone CC 6 must not fire a complete NRPN using a leftover CC 38.
+    parser(Uint8Array.from([0xb0, 6, 9]))
+    expect(events).toHaveLength(1)
+
+    // New parameter selection, then CC 38 with no fresh CC 6: old data must not leak across.
+    parser(Uint8Array.from([0xb0, 99, 0]))
+    parser(Uint8Array.from([0xb0, 98, 100]))
+    parser(Uint8Array.from([0xb0, 38, 3]))
+    expect(events).toHaveLength(1)
+
+    // A complete frame for that new parameter works normally.
+    parser(Uint8Array.from([0xb0, 6, 1]))
+    parser(Uint8Array.from([0xb0, 38, 3]))
+    expect(events).toEqual([[8232, 1280], [100, 131]])
+  })
+
+  it('ignores other MIDI channels and truncated messages', () => {
+    const events: Array<[number, number]> = []
+    const parser = incomingParser(() => 1, { nrpn: (p, v) => events.push([p, v]), program: () => {} })
+    sendNrpn(parser, 2, 8232, 1280)
+    parser(Uint8Array.from([0xb0, 99]))
+    parser(Uint8Array.from([0xb0]))
+    parser(Uint8Array.from([]))
+    expect(events).toEqual([])
   })
 })
 

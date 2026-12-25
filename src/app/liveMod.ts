@@ -53,9 +53,10 @@ const envStates: EnvState[] = Array.from({ length: 5 }, () => ({
   phase: 'idle', level: 0, from: 0, attackFrom: 0, loopCount: 0, releaseFromX: 0, t: 0,
 }))
 const envVals = new Float32Array(5)
-const lfoPhase = new Float32Array(5)
+// Float64 so raw cycle counts stay precise during long high-rate runs.
+const lfoPhase = new Float64Array(5)
 const lfoVals = new Float32Array(5)
-const lfoElapsed = new Float32Array(5)
+const lfoElapsed = new Float64Array(5)
 const lfoRunning = [false, false, false, false, false]
 /** Index of the step held in One-Shot = Step mode (-1 before the first trigger). */
 const lfoStepIndex = new Float32Array(5).fill(-1)
@@ -334,24 +335,31 @@ function lfoSpec(patch: Patch, i: number, useLive = false) {
   const get = useLive
     ? (key: string) => liveParamValue(key, patch.get(key), snapshot.get(key) ?? 0)
     : (key: string) => patch.get(key)
-  const hz = Math.max(0.01, Math.min(60, lfoRateHz(patch, lfo, get)))
-  const period = 1 / hz
+  // The Rate table tops out at 150 Hz (hardware ~60.7 Hz at raw 920); don't cap at 60 Hz.
+  const hz = Math.max(0.01, Math.min(150, lfoRateHz(patch, lfo, get)))
+  const wave = Math.round(get(`${p}wave`))
+  const steps = Math.max(2, Math.min(64, Math.round(get(`${p}steps`) || 16)))
+  // Step LFO (wave=10): Rate is the per-step rate (Manual p.58 & HW), so one full pass
+  // over all steps has frequency hz / steps. `hz` stays the per-step rate for Step mode.
+  const effHz = wave === 10 ? hz / steps : hz
+  const period = 1 / effHz
   const delay = Math.max(0, lfoDelaySeconds(patch, lfo, get))
   const fadeIn = Math.max(0, lfoFadeSeconds(patch, lfo, get))
   const oneShotMode = Math.round(get(`${p}oneshot`))
   const oneShot = oneShotMode !== 0
   return {
     hz,
+    effHz,
     period,
     delay,
     fadeIn,
     oneShot,
     oneShotMode,
     window: oneShot ? delay + fadeIn + 2 * period : Math.max(2, period, delay + fadeIn + period),
-    wave: Math.round(get(`${p}wave`)),
+    wave,
     level: Math.max(0, Math.min(1, get(`${p}level`) / 1024)),
     phase: Math.max(0, Math.min(1, (get(`${p}phase`) || 0) / 360)),
-    steps: Math.max(2, Math.min(64, Math.round(get(`${p}steps`) || 16))),
+    steps,
     smooth: Math.max(0, Math.min(1, get(`${p}smooth`) / 127)),
     quantize: Math.round(get(`${p}quantize`)),
   }
@@ -559,20 +567,20 @@ function tick(nowSec: number) {
           lfoElapsed[i] = spec.oneShot ? Math.min(spec.window, lfoElapsed[i] + dt) : lfoElapsed[i] + dt
         }
         const inDelay = (trigSync !== 2 || spec.oneShot) && spec.delay > 0 && lfoElapsed[i] < spec.delay
-        if (!inDelay && spec.hz > 0) {
+        if (!inDelay && spec.effHz > 0) {
           if (spec.oneShot) {
             // One-Shot plays a single cycle [0..1) and then returns to its initial value (phase 0).
-            const rawCycle = (lfoElapsed[i] - spec.delay) * spec.hz
+            const rawCycle = (lfoElapsed[i] - spec.delay) * spec.effHz
             const next = rawCycle >= 1 ? 0 : Math.max(0, rawCycle)
             if (next !== lfoPhase[i]) visualChanged = true
             lfoPhase[i] = next
           } else if (trigSync !== 2) {
             // Delayed triggered LFOs derive phase from elapsed time so crossing the Delay
             // boundary keeps the overshoot instead of restarting at 0 for that tick.
-            lfoPhase[i] = Math.max(0, lfoElapsed[i] - spec.delay) * spec.hz
+            lfoPhase[i] = Math.max(0, lfoElapsed[i] - spec.delay) * spec.effHz
             visualChanged = true
           } else {
-            lfoPhase[i] += dt * spec.hz
+            lfoPhase[i] += dt * spec.effHz
             visualChanged = true
           }
         } else {
@@ -684,7 +692,10 @@ export function getLiveSourceValue(src: number): number {
 
 /** Current live phase, value [-1..1], running state, and delay/fadeIn/oneShot timing of LFO `index` (0..4). */
 export function getLfoLiveState(index: number): {
+  /** Wrapped phase 0..1 inside one cycle (or 0..1 across one One-Shot cycle). */
   phase: number
+  /** Continuous raw cycles since the wave started (not wrapped to 1). */
+  rawCycles: number
   value: number
   running: boolean
   elapsed: number
@@ -705,6 +716,7 @@ export function getLfoLiveState(index: number): {
   const raw = lfoPhase[index] ?? 0
   return {
     phase: oneShot ? Math.max(0, Math.min(1, raw)) : ((raw % 1) + 1) % 1,
+    rawCycles: raw,
     value: lfoVals[index] ?? 0,
     running,
     elapsed: trigSync === 2 && !oneShot ? spec.delay : lfoElapsed[index] ?? 0,

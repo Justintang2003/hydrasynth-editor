@@ -107,7 +107,21 @@ describe('shapes for the display', () => {
   /** Peaks of a full-level sine picture (one per cycle). */
   const peaks = (pts: Point[]) =>
     pts.filter((q, i) => i > 0 && i < pts.length - 1 && q.y > 0.9 && q.y >= pts[i + 1].y && q.y > pts[i - 1].y).length
-  const yAt = (pts: Point[], x: number) => pts.reduce((best, q) => (Math.abs(q.x - x) < Math.abs(best.x - x) ? q : best)).y
+  // Evaluate the drawn polyline (connected vertices), not the nearest vertex: at 96+ samples
+  // the visual curve is accurate even though a single nearest sample can be off by ~0.02.
+  const yAt = (pts: Point[], x: number) => {
+    if (!pts.length) return 0
+    if (x <= pts[0].x) return pts[0].y
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1]
+      const b = pts[i]
+      if (x > b.x) continue
+      const dx = b.x - a.x
+      if (dx < 1e-9) return b.y
+      return a.y + (b.y - a.y) * ((x - a.x) / dx)
+    }
+    return pts[pts.length - 1].y
+  }
 
   it('reads LFO Rate in Hz from free values and BPM-synced divisions', () => {
     const p = lfo()

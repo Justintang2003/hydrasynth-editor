@@ -293,7 +293,12 @@ export interface LfoShape {
 export function lfoShape(patch: Patch, lfo: number, valueOf?: ParamValueFn): LfoShape {
   const get = valueOf ?? ((k: string) => patch.get(k))
   const p = `lfo${lfo}`
-  const hz = lfoRateHz(patch, lfo, get)
+  const wave = Math.round(get(`${p}wave`))
+  const steps = wave === STEP ? Math.max(2, Math.min(64, Math.round(get(`${p}steps`)))) : 0
+  const rateHz = lfoRateHz(patch, lfo, get)
+  // Step LFO (wave=10): Rate is the per-step rate (Manual p.58), so one full pass over all
+  // steps takes `steps` Rate periods and its effective frequency is rateHz / steps.
+  const hz = wave === STEP ? rateHz / steps : rateHz
   const period = 1 / hz
   const delay = lfoDelaySeconds(patch, lfo, get)
   const fade = lfoFadeSeconds(patch, lfo, get)
@@ -306,11 +311,9 @@ export function lfoShape(patch: Patch, lfo: number, valueOf?: ParamValueFn): Lfo
     : Math.max(LFO_WINDOW, period, delay + fade + period)
   const active = window - delay
   const cycles = oneShot ? 1 : Math.min(active * hz, LFO_MAX_CYCLES)
-
-  const wave = Math.round(get(`${p}wave`))
-  const steps = wave === STEP ? Math.max(2, Math.min(64, Math.round(get(`${p}steps`)))) : 0
   const perCycle = Math.max(48, steps * 2)
-  const N = Math.min(384, Math.max(96, Math.ceil(cycles * perCycle)))
+  // Keep at least 48 samples per cycle up to LFO_MAX_CYCLES (16), so fast LFOs stay smooth.
+  const N = Math.min(768, Math.max(96, Math.ceil(cycles * perCycle)))
 
   const envelope = (t: number) => {
     if (t < delay) return 0

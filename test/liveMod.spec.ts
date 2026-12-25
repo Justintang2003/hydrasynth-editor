@@ -3,7 +3,7 @@ import { initPatchBytes } from '../src/params/initPatch'
 import { Patch } from '../src/params/patch'
 import { useEditor } from '../src/app/store'
 import { __liveModTest, getEnvLiveState, getLiveDelta, getLfoLiveState } from '../src/app/liveMod'
-import { lfoDelaySeconds, lfoFadeSeconds, setDrawBpm } from '../src/ui/shapes'
+import { lfoDelaySeconds, lfoFadeSeconds, lfoRateHz, setDrawBpm } from '../src/ui/shapes'
 
 function cleanPatch(): Patch {
   const p = new Patch(initPatchBytes())
@@ -223,8 +223,39 @@ describe('liveMod real-time engine', () => {
     p.set('lfo1smooth', 127)
     h = harness(p)
     h.noteOn(60)
-    h.tick(0.1) // 20% into step 1 -> -1 + 2 * 0.2 = -0.6
-    expect(getLfoLiveState(0).value).toBeCloseTo(-0.6, 2)
+    h.tick(0.1) // 1 Hz is the per-step rate: 10% into step 1 -> -1 + 2 * 0.1 = -0.8
+    expect(getLfoLiveState(0).value).toBeCloseTo(-0.8, 2)
+  })
+
+  it('runs a Step LFO at one Rate cycle per step', () => {
+    const p = cleanPatch()
+    setupLfo(p)
+    p.set('lfo1wave', 10)
+    p.set('lfo1steps', 4)
+    p.set('lfo1step1', 0) // -1
+    p.set('lfo1step2', 1024) // +1
+    p.set('lfo1step3', 512) // 0
+    p.set('lfo1step4', 1024) // +1
+    p.set('lfo1smooth', 0)
+    const h = harness(p)
+    h.noteOn(60)
+    for (let i = 0; i < 3; i++) h.tick(0.25) // 0.75 s: still inside step 1 (1 Hz per step)
+    expect(getLfoLiveState(0).value).toBeCloseTo(-1, 2)
+    expect(getLfoLiveState(0).phase).toBeCloseTo(0.75 / 4, 3)
+    for (let i = 0; i < 2; i++) h.tick(0.25) // 1.25 s: inside step 2
+    expect(getLfoLiveState(0).value).toBeCloseTo(1, 2)
+    expect(getLfoLiveState(0).phase).toBeCloseTo(1.25 / 4, 3)
+  })
+
+  it('keeps LFO rates above 60 Hz (up to the 150 Hz table maximum)', () => {
+    const p = cleanPatch()
+    setupLfo(p)
+    p.set('lfo1wave', 0) // Sine
+    p.set('lfo1trigsync', 2) // Off: free-running
+    p.set('lfo1ratesyncoff', 1024) // 150.00 Hz
+    const h = harness(p)
+    h.tick(0.01) // 150 Hz * 0.01 s = 1.5 cycles -> wrapped phase 0.5
+    expect(getLfoLiveState(0).phase).toBeCloseTo(0.5, 2)
   })
 
   it('uses live-modulated LFO parameters in lfoSpec', () => {
@@ -308,6 +339,29 @@ describe('liveMod real-time engine', () => {
     h.tick(0.25)
     h.tick(0.23)
     expect(getEnvLiveState(0).level).toBeLessThan(0.4)
+  })
+
+  it('exposes continuous rawCycles across multiple cycles', () => {
+    const p = cleanPatch()
+    setupLfo(p)
+    p.set('lfo1ratesyncoff', 529) // ~2.01 Hz
+    p.set('lfo1trigsync', 2) // Off: free-running
+    const h = harness(p)
+    for (let i = 0; i < 4; i++) h.tick(0.25) // 1 s
+    const st = getLfoLiveState(0)
+    expect(st.rawCycles).toBeCloseTo(lfoRateHz(p, 1), 2)
+    expect(st.phase).toBeCloseTo(lfoRateHz(p, 1) % 1, 2)
+  })
+
+  it('keeps rawCycles precise over long high-rate runs', () => {
+    const p = cleanPatch()
+    setupLfo(p)
+    p.set('lfo1wave', 0)
+    p.set('lfo1trigsync', 2)
+    p.set('lfo1ratesyncoff', 919) // 60.08 Hz
+    const h = harness(p)
+    for (let i = 0; i < 4000; i++) h.tick(0.25) // 1000 s
+    expect(getLfoLiveState(0).rawCycles).toBeCloseTo(1000 * lfoRateHz(p, 1), 4)
   })
 
   it('uses the forwarded transport BPM for synced LFO timing', () => {

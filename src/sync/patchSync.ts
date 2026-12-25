@@ -378,14 +378,15 @@ export class PatchSync {
     if (typeof requestAnimationFrame === 'function') {
       this.synthChangedRaf = requestAnimationFrame(flush)
     } else {
-      this.synthChangedRaf = window.setTimeout(flush, 16)
+      // Node/Vitest has no window: fall back to the global timer (keeps the same number id cast).
+      this.synthChangedRaf = setTimeout(flush, 16) as unknown as number
     }
   }
 
   private cancelSynthChanged() {
     if (this.synthChangedRaf === null) return
     if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.synthChangedRaf)
-    else window.clearTimeout(this.synthChangedRaf)
+    else clearTimeout(this.synthChangedRaf)
     this.synthChangedRaf = null
   }
 

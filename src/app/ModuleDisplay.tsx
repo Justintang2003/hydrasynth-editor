@@ -5,7 +5,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { choicesOf, formatValue } from '../params/display'
 import { param, type Patch } from '../params/patch'
 import { F_MAX, F_MIN, cutoffHz, filter1Gain, filter2Gain, responseCurve } from '../ui/filterResponse'
-import { envelopeShape, getDrawBpm, lfoShape, type Point } from '../ui/shapes'
+import { envelopeShape, getDrawBpm, lfoShape, type LfoShape, type Point } from '../ui/shapes'
 import { useWaveCycles } from '../ui/waveCycles'
 import { morphAt } from '../ui/waves'
 import { Stepper } from './controls/Stepper'
@@ -46,6 +46,60 @@ function useSvgSize(ref: React.RefObject<SVGSVGElement>) {
     return () => ro.disconnect()
   }, [ref])
   return size
+}
+
+/**
+ * Returns the curve's y at x, linearly interpolated between the two surrounding points.
+ * Points are sorted by x; x outside the curve is clamped to the first/last point, and a
+ * vertical segment (dx < 1e-9) takes the right-hand point's y.
+ */
+export function interpYAtX(pts: Point[], x: number): number {
+  if (pts.length === 0) return 0
+  if (pts.length === 1) return pts[0].y
+  if (x <= pts[0].x) return pts[0].y
+  const last = pts[pts.length - 1]
+  if (x >= last.x) return last.y
+  let lo = 0
+  let hi = pts.length - 1
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1
+    if (pts[mid].x <= x) lo = mid
+    else hi = mid
+  }
+  const a = pts[lo]
+  const b = pts[hi]
+  const dx = b.x - a.x
+  if (dx < 1e-9) return b.y
+  return a.y + (b.y - a.y) * ((x - a.x) / dx)
+}
+
+export interface LfoCursorLive {
+  oneShot: boolean
+  running: boolean
+  elapsed: number
+  delay: number
+  rawCycles: number
+}
+
+/**
+ * Maps the live LFO state onto the drawn LFO picture's x coordinate (0..1).
+ * - One-Shot walks the whole shape window in real time (delay -> 1 cycle -> held tail).
+ * - Looping walks through Delay first, then maps the raw cycle count across the drawn
+ *   `shape.cycles` cycles (the picture is a multi-cycle window when Rate > 0.5 Hz), so
+ *   one real cycle advances exactly one drawn cycle and `interpYAtX` stays on the line.
+ */
+export function lfoCursorX(shape: LfoShape, live: LfoCursorLive): number {
+  if (live.oneShot) {
+    return Math.max(0, Math.min(1, live.elapsed / Math.max(0.001, shape.window)))
+  }
+  const span = Math.max(0, 1 - shape.delayX)
+  if (live.delay > 0 && shape.delayX > 0.004) {
+    if (!live.running) return 0
+    if (live.elapsed < live.delay) return (live.elapsed / live.delay) * shape.delayX
+  }
+  const cycles = shape.cycles > 1e-9 ? shape.cycles : 1
+  const wrapped = ((live.rawCycles % cycles) + cycles) % cycles
+  return shape.delayX + (wrapped / cycles) * span
 }
 
 /** Pointer position in the SVG's viewBox units. */
@@ -152,19 +206,7 @@ function EnvelopeGraph({ patch, env }: { patch: Patch; env: number }) {
   // Keep the dot exactly on the drawn envelope curve even when a Reset-Off retrigger
   // continues from a non-zero level (fast repeated notes): using raw live level would lift
   // the dot above the attack curve and look misaligned.
-  const pointYAtX = (x: number): number => {
-    if (!points.length) return 0
-    if (x <= points[0].x) return points[0].y
-    for (let i = 1; i < points.length; i++) {
-      const a = points[i - 1]
-      const b = points[i]
-      if (x > b.x) continue
-      if (b.x - a.x < 1e-9) return b.y
-      return a.y + (b.y - a.y) * ((x - a.x) / (b.x - a.x))
-    }
-    return points[points.length - 1].y
-  }
-  const playheadY = playheadX !== null ? pointYAtX(playheadX) : 0
+  const playheadY = playheadX !== null ? interpYAtX(points, playheadX) : 0
   const compact = Math.min(w, h) < 64
   const loop = Math.round(patch.get(`${p}loop`) || 0)
   const legato = patch.get(`${p}legato`) !== 0
@@ -285,8 +327,8 @@ function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
   useSyncExternalStore(subscribeLiveMod, () => {
     const st = getLfoLiveState(lfo - 1)
     const pos = st.oneShot
-      ? Math.round((st.elapsed / Math.max(0.001, st.window)) * 200)
-      : Math.round(st.phase * 200)
+      ? Math.round((st.elapsed / Math.max(0.001, st.window)) * 1000)
+      : Math.round(st.rawCycles * 1000)
     const delayTick = st.delay > 0 && st.elapsed < st.delay ? Math.round((st.elapsed / st.delay) * 100) : 100
     const base = `${getDrawBpm()}:${pos}:${delayTick}:${st.running ? 1 : 0}`
     return liveKeys.length ? `${base}|${liveKeys.map((k) => getLiveDelta(k)).join('|')}` : base
@@ -319,47 +361,18 @@ function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
   const ly = (y: number) => h - pad - y * (h - 2 * pad)
   const { shape, d, area } = useMemo(() => {
     const s = lfoShape(patch, lfo, valueOf)
-    const pathD = s.points.map((pt, i) => `${i ? 'L' : 'M'}${lx(pt.x).toFixed(1)},${ly(pt.y).toFixed(1)}`).join(' ')
-    const pathArea = `${pathD} L${lx(1).toFixed(1)},${(h - pad).toFixed(1)} L${lx(0).toFixed(1)},${(h - pad).toFixed(1)} Z`
+    const pathD = s.points.map((pt, i) => `${i ? 'L' : 'M'}${lx(pt.x).toFixed(2)},${ly(pt.y).toFixed(2)}`).join(' ')
+    const pathArea = `${pathD} L${lx(1).toFixed(2)},${(h - pad).toFixed(2)} L${lx(0).toFixed(2)},${(h - pad).toFixed(2)} Z`
     return { shape: s, d: pathD, area: pathArea }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shapeKey])
   const stroke = compact ? 1.25 : 2
   const grid = compact ? 0.6 : 1
-  // Playhead cursor:
-  // - One-Shot: follows real elapsed time over the full shape window (delay -> 1 cycle -> held tail).
-  // - Looping: walks through Delay first (for Poly/Single LFOs), then across the active wave span.
-  let cursorX: number
-  if (lfoLive.oneShot) {
-    // Keep the playhead parked at its final elapsed position (e.g. end of the held tail)
-    // even after note release, instead of snapping back to 0.
-    cursorX = Math.max(0, Math.min(1, lfoLive.elapsed / Math.max(0.001, shape.window)))
-  } else if (lfoLive.delay > 0 && shape.delayX > 0.004) {
-    if (!lfoLive.running) {
-      cursorX = 0
-    } else if (lfoLive.elapsed < lfoLive.delay) {
-      cursorX = (lfoLive.elapsed / lfoLive.delay) * shape.delayX
-    } else {
-      cursorX = shape.delayX + lfoLive.phase * Math.max(0.001, 1 - shape.delayX)
-    }
-  } else {
-    cursorX = shape.delayX + lfoLive.phase * Math.max(0.001, 1 - shape.delayX)
-  }
-  // Fast binary search on monotonically increasing shape.points[i].x
-  const pts = shape.points
-  let cursorPt = pts[0] ?? { x: cursorX, y: 0.5 }
-  if (pts.length > 1) {
-    let lo = 0
-    let hi = pts.length - 1
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      if (pts[mid].x < cursorX) lo = mid + 1
-      else hi = mid
-    }
-    const a = pts[Math.max(0, lo - 1)]
-    const b = pts[lo]
-    cursorPt = Math.abs(a.x - cursorX) <= Math.abs(b.x - cursorX) ? a : b
-  }
+  // Playhead cursor: One-Shot walks the full window; looping maps raw cycles onto the drawn
+  // multi-cycle span (after Delay when present). Interpolate on the drawn polyline so the
+  // playhead sits exactly on the <path> between samples.
+  const cursorX = lfoCursorX(shape, lfoLive)
+  const cursorY = interpYAtX(shape.points, cursorX)
   const cursorPx = lx(cursorX)
   // Delay and Fade In boundaries, when either takes up visible time.
   const delayLine = shape.delayX > 0.004
@@ -412,13 +425,13 @@ function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
         {/* Real-time LFO phase cursor with halo and current value capsule */}
         <circle
           cx={cursorPx}
-          cy={ly(cursorPt.y)}
+          cy={ly(cursorY)}
           r={compact ? 3.4 : 5.4}
           className={`screen__playhead-halo${lfoLive.running ? '' : ' is-idle'}`}
         />
         <circle
           cx={cursorPx}
-          cy={ly(cursorPt.y)}
+          cy={ly(cursorY)}
           r={compact ? 1.8 : 3}
           className={`screen__playhead-dot${lfoLive.running ? '' : ' is-idle'}`}
         />
