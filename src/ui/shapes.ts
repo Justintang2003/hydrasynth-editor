@@ -277,6 +277,8 @@ export interface LfoShape {
   start: Point
   /** Seconds the picture spans. */
   window: number
+  /** One LFO cycle in seconds at the displayed (static) Rate. */
+  period: number
   /** Cycles drawn across the time after Delay: 1..LFO_MAX_CYCLES (always 1 in One-Shot). */
   cycles: number
   oneShot: boolean
@@ -354,6 +356,7 @@ export function lfoShape(patch: Patch, lfo: number, valueOf?: ParamValueFn): Lfo
     fadeX: Math.min(1, (delay + fade) / window),
     start: { x: delay / window, y: yAt(delay) },
     window,
+    period,
     cycles,
     oneShot,
   }

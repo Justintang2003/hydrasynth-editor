@@ -1357,6 +1357,12 @@
 .osc-dim.is-dim { opacity: .42; }
 .osc-dim.is-dim:hover { opacity: .88; }
 
+/* Dimmed-but-editable controls (ARP off, Voices settings unused by the current voice mode):
+   keep the grid/layout unchanged and allow hover to brighten before editing. */
+.dash-dim { min-width: 0; max-width: 100%; transition: opacity .15s ease; }
+.dash-dim.is-dim { opacity: .42; }
+.dash-dim.is-dim:hover { opacity: .88; }
+
 /* ============ Resizable plugin window: the zoomed app stretches to fill the jweb viewport ============ */
 .app.app--fit {
   max-width: none !important;
@@ -1715,7 +1721,96 @@ body:has(.app--fit) {
 
 /* ============ ⌘-drag modulation source onto a target ============ */
 .macro-drag-wrap { display: flex; justify-content: center; width: 100%; min-width: 0; }
-.dash-card__title-btn--source { cursor: pointer; }
+.dash-card__title-btn--source { cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
+
+.arp-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.arp-latch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.18);
+  color: #7f8694;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.arp-latch:hover {
+  border-color: color-mix(in srgb, var(--card-accent) 42%, #32343a);
+  color: #d7dbe5;
+}
+.arp-latch.is-on {
+  border-color: color-mix(in srgb, var(--card-accent) 70%, #32343a);
+  background: color-mix(in srgb, var(--card-accent) 18%, #1b1d21);
+  color: #f0f3f7;
+}
+.arp-latch:focus-visible { outline: 1.5px solid var(--card-accent); outline-offset: 1px; }
+
+/* ARPEGGIATOR header inline Tempo: drag vertically to scrub, double-click to type. */
+.arp-tempo {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  height: 16px;
+  box-sizing: border-box;
+  padding: 0 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.18);
+  color: #e4e6ec;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.arp-tempo:hover {
+  border-color: color-mix(in srgb, var(--card-accent) 55%, #32343a);
+  background: color-mix(in srgb, var(--card-accent) 14%, #1b1d21);
+  color: #fff;
+}
+.arp-tempo:focus-visible { outline: 1.5px solid var(--card-accent); outline-offset: 1px; }
+.arp-tempo.is-editing { cursor: text; }
+.arp-tempo__value { font-weight: 600; color: #f0f3f7; }
+.arp-tempo__unit { font-size: 7.5px; letter-spacing: 0.06em; color: #8b909b; }
+.arp-tempo__input {
+  width: 7ch;
+  height: 14px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
+  text-align: right;
+  cursor: text;
+}
 
 /* Mod button (top-right): press-and-hold on touch, click-to-toggle on mouse. While armed,
    every modulation source lights up and can be dragged or tapped without holding ⌘. */
@@ -2260,44 +2355,11 @@ html.mod-dragging * { user-select: none !important; cursor: grabbing !important;
   inset: 0;
   z-index: 40;
   pointer-events: none;
-  overflow: visible;
-}
-.patch-cable {
-  opacity: var(--cable-opacity, 0.6);
-  transition: opacity 0.16s ease;
-}
-.patch-cable.is-dimmed {
-  opacity: 0.08 !important;
-}
-.patch-cable.is-focused {
-  opacity: 1 !important;
-}
-.patch-cable__line {
-  fill: none;
-  stroke: var(--cable-color, #4fd8ff);
-  stroke-width: var(--cable-width, 1.6px);
-  stroke-linecap: round;
-  stroke-dasharray: 6 5;
-  animation: patch-cable-flow var(--cable-dur, 2.4s) linear infinite;
-}
-.patch-cable.has-glow .patch-cable__line {
-  filter: drop-shadow(0 0 3px var(--cable-color, #4fd8ff));
-}
-.patch-cable.is-focused .patch-cable__line {
-  stroke-width: calc(var(--cable-width, 1.6px) + 1px);
-  filter: drop-shadow(0 0 5px var(--cable-color, #4fd8ff));
-}
-.patch-cable__src {
-  fill: var(--cable-color, #4fd8ff);
-}
-.patch-cable__dst {
-  fill: #121216;
-  stroke: var(--cable-color, #4fd8ff);
-  stroke-width: 1.4px;
-}
-@keyframes patch-cable-flow {
-  from { stroke-dashoffset: 22; }
-  to { stroke-dashoffset: 0; }
+  overflow: hidden;
+  display: block;
+  isolation: isolate;
+  transform: translateZ(0);
+  contain: layout style;
 }
 .mod-src-chip[data-sign='neg'] .mod-src-chip__dot {
   background: #5aa7ff;
@@ -2778,13 +2840,12 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
   border-left: 2px solid var(--card-accent);
   padding-left: 5px;
   text-shadow: 0 0 10px color-mix(in srgb, var(--card-accent) 24%, transparent);
-  transition: color 0.14s ease, text-shadow 0.14s ease, filter 0.14s ease;
+  transition: color 0.14s ease, text-shadow 0.14s ease;
 }
 
 .dash-card__title-btn:hover {
   color: color-mix(in srgb, var(--card-accent) 78%, white);
   text-decoration: none;
-  filter: brightness(1.08);
 }
 
 /* Controls: steadier alignment, tabular readouts and hover/edit feedback. */
@@ -2822,11 +2883,9 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
   fill: #434950;
   stroke: color-mix(in srgb, var(--card-accent) 55%, #7a8088);
 }
-.dash .param-shell .dial__knob {
-  transition: filter 0.14s ease;
-}
 .dash .param-shell:hover .dial__knob {
-  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--card-accent) 24%, transparent));
+  opacity: 0.94;
+  transition: opacity 0.14s ease;
 }
 .dash .param-shell .choice__btn,
 .dash .param-shell .toggle__button {
@@ -2959,8 +3018,8 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
   text-shadow: 0 0 8px rgba(255, 255, 255, 0.3);
 }
 @keyframes mod-ring-live {
-  0%, 100% { filter: brightness(0.85); }
-  50% { filter: brightness(1.35); }
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
 }
 
 .mod-tip__depthbar {
@@ -2989,7 +3048,7 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
   background: linear-gradient(90deg, #f18c2e, #ffc46b);
   transition: left 0.12s ease, width 0.12s ease;
 }
-.mod-tip__row:hover .mod-tip__depthbar i { filter: brightness(1.18); }
+.mod-tip__row:hover .mod-tip__depthbar i { opacity: 0.88; }
 
 /* ================= Mod Matrix polish ================= */
 .wt-grid-scroll {
@@ -3060,22 +3119,6 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
 
 /* ================= Show Patching overlay polish ================= */
 
-
-.patch-cable__src, .patch-cable__dst {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: cable-node-pulse 2.4s ease-in-out infinite;
-  animation-delay: var(--node-delay, 0s);
-}
-.patch-cable.is-focused .patch-cable__src,
-.patch-cable.is-focused .patch-cable__dst {
-  animation-duration: 1.1s;
-}
-@keyframes cable-node-pulse {
-  0%, 100% { transform: scale(0.82); opacity: 0.65; }
-  50% { transform: scale(1.12); opacity: 1; }
-}
-.patch-cable.is-dimmed { opacity: 0.055 !important; }
 
 /* ================= Scope status / micro feedback ================= */
 .scope-status {
@@ -3424,11 +3467,18 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
 .dash-bottom .dash-arp-card .arp-selects .control__value--spacer {
   display: none !important;
 }
+.arp-left-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  width: 100%;
+}
 .dash-bottom .dash-arp-card .arp-selects .param-shell .control__widget {
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;
-  height: 20px !important;
+  height: 19px !important;
   width: 100%;
 }
 .dash-bottom .dash-arp-card .arp-selects .choice {
@@ -3437,26 +3487,120 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
 }
 .dash-bottom .dash-arp-card .arp-selects .choice__btn,
 .dash-bottom .dash-arp-card .arp-selects .toggle__button {
-  height: 20px !important;
+  height: 19px !important;
   min-width: 0 !important;
   width: 100% !important;
   max-width: 100% !important;
   margin: 0 !important;
   padding: 0 2px !important;
   font-size: 8px !important;
-  line-height: 18px !important;
+  line-height: 17px !important;
   gap: 1px !important;
 }
 .dash-bottom .dash-arp-card .arp-selects .choice__chev { font-size: 5.5px !important; }
+.arp-phrase-wrap {
+  width: 100%;
+  min-width: 0;
+}
+.arp-phrase {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 16px;
+  align-items: stretch;
+  height: 18px;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.18);
+  overflow: hidden;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.arp-phrase:not(.is-disabled):hover {
+  border-color: color-mix(in srgb, var(--card-accent) 55%, #32343a);
+  background: color-mix(in srgb, var(--card-accent) 10%, #16181c);
+}
+.arp-phrase.is-editing {
+  border-color: var(--card-accent);
+}
+.arp-phrase__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: #a6abb6;
+  font-size: 6.5px;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.arp-phrase__btn:first-child { border-right: 1px solid rgba(255, 255, 255, 0.08); }
+.arp-phrase__btn:last-child { border-left: 1px solid rgba(255, 255, 255, 0.08); }
+.arp-phrase__btn:not(:disabled):hover {
+  background: color-mix(in srgb, var(--card-accent) 18%, transparent);
+  color: #fff;
+}
+.arp-phrase__btn:focus-visible { outline: 1.5px solid var(--card-accent); outline-offset: -1px; }
+.arp-phrase__btn:disabled {
+  color: #555963;
+  cursor: default;
+}
+.arp-phrase__value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 0 3px;
+  color: #f0f3f7;
+  font-size: 8.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.arp-phrase.is-disabled .arp-phrase__value {
+  color: #8b909b;
+  cursor: default;
+}
+.arp-phrase.is-editing .arp-phrase__value { cursor: text; }
+.arp-phrase__value:focus-visible { outline: 1.5px solid var(--card-accent); outline-offset: -1px; }
+.arp-phrase__input {
+  width: 100%;
+  height: 14px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: 8.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
+  text-align: center;
+  cursor: text;
+}
 .arp-diagram-wrap {
-  height: 32px;
+  height: 39px;
   display: flex;
   align-items: center;
   min-width: 0;
 }
 .arp-diagram {
   width: 100%;
-  height: 32px;
+  height: 39px;
   display: block;
   background: #0b0c0f;
   border: 1px solid #262830;
@@ -3464,7 +3608,6 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
   padding: 1px 2px;
   box-sizing: border-box;
 }
-.arp-diagram.is-off { opacity: 0.42; }
 .arp-diagram__grid {
   stroke: rgba(255, 255, 255, 0.09);
   stroke-width: 0.5;
@@ -3537,12 +3680,12 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
 
 .dash-bottom .dash-arp-card .arp-row--top { gap: 1px; }
 
-/* Keep the ARP top strip's 20px controls vertically centred in its 60.5px row. */
+/* Keep the ARP top strip's 19px select row aligned inside the 39px stacked block. */
 .dash-bottom .dash-arp-card .arp-selects {
-  height: 20px !important;
-  align-self: center !important;
+  height: 19px !important;
+  align-self: stretch !important;
 }
-.dash-bottom .dash-arp-card .arp-selects .param-shell { height: 20px; }
+.dash-bottom .dash-arp-card .arp-selects .param-shell { height: 19px; }
 
 /* ============ Full-width web browser layout (without affecting Max jweb .app--fit) ============ */
 .app.app--no-pads:not(.app--fit) {
@@ -3766,4 +3909,602 @@ html.mod-picking .param-shell.mod-drop-ok { cursor: pointer; }
 .scope-gain-unit {
   color: #8b909b;
   font-size: 9px;
+}
+
+/* VOICES header right cluster: compact Pitch Bend Range + Vibrato Amount pills.
+   Same 16px pill height as .arp-tempo; hover changes only border/background/color (no filter). */
+.voice-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.voice-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  height: 16px;
+  box-sizing: border-box;
+  padding: 0 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.18);
+  color: #e4e6ec;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.voice-pill:hover {
+  border-color: color-mix(in srgb, var(--card-accent) 55%, #32343a);
+  background: color-mix(in srgb, var(--card-accent) 14%, #1b1d21);
+  color: #fff;
+}
+.voice-pill:focus-visible { outline: 1.5px solid var(--card-accent); outline-offset: 1px; }
+.voice-pill.is-editing { cursor: text; }
+.voice-pill__tag {
+  flex: 0 0 auto;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #8b909b;
+}
+.voice-pill__value {
+  display: inline-block;
+  flex: 0 0 auto;
+  font-weight: 600;
+  color: #f0f3f7;
+  text-align: right;
+}
+.voice-pill__unit {
+  flex: 0 0 auto;
+  font-size: 7.5px;
+  letter-spacing: 0.04em;
+  color: #8b909b;
+}
+.voice-pill__input {
+  height: 14px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
+  text-align: right;
+  cursor: text;
+}
+.voice-pill--pb .voice-pill__value { min-width: 2ch; width: 2ch; }
+.voice-pill--pb .voice-pill__input { width: 2ch; }
+.voice-pill--vib .voice-pill__value { min-width: 3.2ch; width: 4ch; }
+.voice-pill--vib .voice-pill__input { width: 4ch; }
+
+/* ================= Mod Matrix P0/P1: fixed pitch, sticky axes, quieter hierarchy =================
+   Everything here is scoped to ModMatrix's own modifiers (wt-wrap--matrix / wt-grid--matrix /
+   wt-grid-scroll--matrix / wt-matrix-*) so MacroAssignView's shared wt-* layout is untouched. */
+.wt-wrap--matrix {
+  --wt-mat-sticky-bg: #1c1e25;
+  --wt-mat-sticky-bg-alt: #191b21;
+  --wt-mat-border: #2d3039;
+}
+
+.wt-wrap--matrix .wt-toolbar {
+  padding: 7px 9px;
+}
+
+.wt-wrap--matrix .wt-stats {
+  min-width: 0;
+}
+
+.wt-wrap--matrix .wt-btn--accent {
+  background: #f18c2e;
+  border-color: #f18c2e;
+  color: #17181b;
+}
+
+.wt-wrap--matrix .wt-btn--accent:hover:not(:disabled) {
+  background: #ffa24a;
+  border-color: #ffa24a;
+  color: #17181b;
+}
+
+.wt-wrap--matrix .wt-btn--accent:disabled {
+  background: rgba(241, 140, 46, 0.35);
+  border-color: rgba(241, 140, 46, 0.35);
+  color: #1b1b1f;
+}
+
+.wt-matrix-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 20px 18px;
+  border: 1px dashed #32353f;
+  border-radius: 6px;
+  background: #16181d;
+  color: #c4c8d2;
+}
+
+.wt-matrix-empty__title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #e4e6ec;
+}
+
+.wt-matrix-empty__hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #8a8e98;
+}
+
+.wt-matrix-empty__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.wt-wrap--matrix .wt-matrix-pin-btn,
+.wt-grid--matrix .wt-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px dashed #4a4f5c;
+  border-radius: 3px;
+  background: #1a1c22;
+  color: #b9bec9;
+  font: 600 11px/1 var(--text);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.wt-wrap--matrix .wt-matrix-pin-btn {
+  min-height: 28px;
+  padding: 0 10px;
+}
+
+.wt-wrap--matrix .wt-matrix-pin-btn:hover,
+.wt-grid--matrix .wt-add-btn:hover {
+  background: #252832;
+  border-color: #747c8d;
+  color: #eef0f5;
+}
+
+.wt-wrap--matrix .wt-matrix-pin-btn:focus-visible,
+.wt-grid--matrix .wt-add-btn:focus-visible {
+  outline: 1px solid #36d4ea;
+  outline-offset: 1px;
+}
+
+.wt-grid-scroll--matrix {
+  overflow: auto;
+  max-height: 65vh;
+  padding: 8px;
+  background: #14151a;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.wt-grid--matrix {
+  table-layout: fixed;
+  width: 1px;
+  min-width: 0;
+  border-collapse: separate;
+  border-spacing: 3px;
+}
+
+.wt-grid--matrix th,
+.wt-grid--matrix td {
+  box-sizing: border-box;
+}
+
+/* Fixed column pitch: 168px target + 104px source columns + 32px add column. */
+.wt-grid--matrix .wt-corner {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  width: 168px;
+  min-width: 168px;
+  max-width: 168px;
+  height: 36px;
+  padding: 0 10px;
+  background: var(--wt-mat-sticky-bg);
+  color: #9aa0ad;
+  border-bottom: 1px solid var(--wt-mat-border);
+  border-radius: 3px;
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.wt-grid--matrix .wt-col {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  width: 104px;
+  min-width: 104px;
+  max-width: 104px;
+  height: 36px;
+  padding: 0 8px;
+  background: var(--wt-mat-sticky-bg);
+  color: #c7cbd4;
+  font-weight: 600;
+  border-top: 2px solid #6b707d;
+  border-bottom: 1px solid var(--wt-mat-border);
+  border-radius: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+  box-shadow: inset 0 -1px rgba(255, 255, 255, 0.03);
+}
+
+.wt-grid--matrix .wt-col:hover {
+  background: #232631;
+}
+
+.wt-grid--matrix .wt-col__label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Source category colour converges to a thin top rule; text stays neutral. */
+.wt-grid--matrix .wt-col--env { border-top-color: #36d4ea; }
+.wt-grid--matrix .wt-col--lfo { border-top-color: #f59c42; }
+.wt-grid--matrix .wt-col--expr { border-top-color: #b195fa; }
+.wt-grid--matrix .wt-col--macro {
+  color: #c7cbd4;
+  min-width: 104px;
+  max-width: 104px;
+  border-top-color: #43dfba;
+}
+.wt-grid--matrix .wt-col--misc { border-top-color: #6b707d; }
+
+.wt-grid--matrix .wt-col--placeholder {
+  background: #171920;
+  color: #8a8e98;
+  border-top: 1px dashed #3a3e48;
+  border-bottom: 1px dashed #3a3e48;
+  font-style: italic;
+  opacity: 1;
+}
+
+.wt-grid--matrix .wt-col--add {
+  width: 32px;
+  min-width: 32px;
+  max-width: 32px;
+  height: 36px;
+  padding: 2px;
+  background: var(--wt-mat-sticky-bg);
+  border-top: 1px solid var(--wt-mat-border);
+  border-bottom: 1px solid var(--wt-mat-border);
+  border-radius: 3px;
+  text-align: center;
+}
+
+.wt-grid--matrix .wt-col--add:hover {
+  background: var(--wt-mat-sticky-bg);
+}
+
+.wt-grid--matrix .wt-add-btn {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.wt-grid--matrix .wt-row-head {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: 168px;
+  min-width: 168px;
+  max-width: 168px;
+  height: 36px;
+  padding: 0 10px;
+  background: var(--wt-mat-sticky-bg);
+  color: #dfe2e8;
+  border: 1px solid #2b2e37;
+  border-radius: 3px;
+  text-align: left;
+  font-weight: 600;
+  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wt-grid--matrix tbody tr:nth-child(even) .wt-row-head {
+  background: var(--wt-mat-sticky-bg-alt);
+}
+
+.wt-grid--matrix tbody tr:hover .wt-row-head {
+  background: #242832;
+  color: #fff;
+  box-shadow: inset 3px 0 0 rgba(255, 255, 255, 0.18);
+}
+
+.wt-grid--matrix tbody tr.wt-row--highlight .wt-row-head,
+.wt-grid--matrix tbody tr.wt-row--highlight:hover .wt-row-head {
+  background: #1d2b34;
+  color: #fff;
+  box-shadow: inset 3px 0 0 #36d4ea;
+}
+
+.wt-grid--matrix tbody tr .wt-row-head.wt-row-head--placeholder {
+  background: #171920;
+  color: #8a8e98;
+  border: 1px dashed #3a3e48;
+  font-style: italic;
+  opacity: 1;
+}
+
+.wt-grid--matrix .wt-row-head--add {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: 168px;
+  min-width: 168px;
+  max-width: 168px;
+  height: 36px;
+  padding: 2px;
+  background: var(--wt-mat-sticky-bg);
+  border: 0;
+  border-radius: 3px;
+  text-align: center;
+}
+
+.wt-grid--matrix .wt-td {
+  width: 104px;
+  min-width: 104px;
+  max-width: 104px;
+  padding: 0;
+  vertical-align: top;
+}
+
+.wt-grid--matrix .wt-td--add {
+  width: 32px;
+  min-width: 32px;
+  max-width: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.wt-grid--matrix .wt-cell {
+  width: 100%;
+  height: 36px;
+  box-sizing: border-box;
+}
+
+/* Keep overflowing rings/trace states below the sticky coordinate headers while scrolling. */
+.wt-grid--matrix .wt-cell--modulated,
+.wt-grid--matrix .wt-cell--trace-up,
+.wt-grid--matrix .wt-cell--trace-down,
+.wt-grid--matrix .wt-cell--trace-self {
+  z-index: 0;
+}
+
+/* Cyan outline marks the hovered/focused cell without overriding depth, mute, trace or highlight states. */
+.wt-grid--matrix .wt-cell:hover,
+.wt-grid--matrix .wt-cell:focus-visible {
+  border-color: #36d4ea;
+  outline: 1px solid #36d4ea;
+  outline-offset: -2px;
+}
+
+.wt-grid--matrix .wt-cell:focus-visible {
+  outline-width: 2px;
+}
+
+.wt-grid--matrix .wt-cell--active:hover {
+  background: #1e232d;
+}
+
+.wt-grid--matrix .wt-cell--empty:hover {
+  background: #20252e;
+  color: #9fc8d4;
+}
+
+.wt-grid--matrix .wt-cell__mute:hover {
+  background: rgba(241, 140, 46, 0.24);
+  color: #fff;
+}
+
+.wt-grid--matrix .wt-cell__mute.is-muted {
+  background: rgba(241, 140, 46, 0.16);
+  color: #ffbd7a;
+  box-shadow: inset 0 0 0 1px rgba(241, 140, 46, 0.55);
+}
+
+/* ================= Mod Matrix hardwired module routes ================= */
+.wt-wrap--matrix .wt-hw-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid #3a3e48;
+  border-radius: 3px;
+  background: #1a1c22;
+  color: #aeb4c0;
+  font: 600 11px/1 var(--text);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wt-wrap--matrix .wt-hw-toggle:hover {
+  background: #242732;
+  color: #e6eaf2;
+}
+
+.wt-wrap--matrix .wt-hw-toggle.is-on {
+  border-color: rgba(220, 230, 242, 0.55);
+  background: rgba(220, 230, 242, 0.10);
+  color: #eef1f7;
+}
+
+.wt-wrap--matrix .wt-hw-toggle:focus-visible {
+  outline: 1px solid #36d4ea;
+  outline-offset: 1px;
+}
+
+.wt-wrap--matrix .wt-hw-toggle__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #5b6170;
+}
+
+.wt-wrap--matrix .wt-hw-toggle.is-on .wt-hw-toggle__dot {
+  background: #eef1f7;
+}
+
+.wt-grid--matrix .wt-col--hardwired {
+  border-top-color: #b9c5d6;
+  color: #dce6f2;
+}
+
+.wt-grid--matrix .wt-row-head--hardwired {
+  color: #e6ebf3;
+  box-shadow: inset 3px 0 0 #b9c5d6;
+}
+
+/* Standalone hardwired cell: cool silver dashed frame + two-way bar, zero state dimmed. */
+.wt-grid--matrix .wt-cell--hardwired {
+  border-style: dashed;
+  border-color: rgba(190, 204, 224, 0.5);
+  background: rgba(220, 230, 242, 0.045);
+  touch-action: none;
+}
+
+.wt-grid--matrix .wt-cell--hardwired.is-zero {
+  opacity: 0.52;
+  border-color: rgba(150, 163, 182, 0.32);
+  background: rgba(220, 230, 242, 0.015);
+}
+
+.wt-grid--matrix .wt-cell--hardwired .wt-cell__bar--hw {
+  background: rgba(220, 230, 242, 0.26);
+}
+
+.wt-grid--matrix .wt-cell--hardwired.is-pos .wt-cell__bar--hw {
+  background: rgba(238, 241, 247, 0.32);
+}
+
+.wt-grid--matrix .wt-cell--hardwired.is-neg .wt-cell__bar--hw {
+  background: rgba(170, 190, 214, 0.30);
+}
+
+.wt-grid--matrix .wt-cell__val--hw {
+  color: #eef1f7;
+}
+
+.wt-grid--matrix .wt-cell--hardwired.is-zero .wt-cell__val--hw {
+  color: #7f8794;
+}
+
+.wt-grid--matrix .wt-cell__hw-mark {
+  position: absolute;
+  right: 3px;
+  top: 2px;
+  z-index: 3;
+  padding: 1px 2px;
+  border: 1px solid rgba(190, 204, 224, 0.35);
+  border-radius: 2px;
+  background: rgba(20, 22, 30, 0.72);
+  color: #dce6f2;
+  font: 700 7px/1 var(--label);
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}
+
+.wt-grid--matrix .wt-cell--hardwired.is-zero .wt-cell__hw-mark {
+  color: #8a93a1;
+  border-color: rgba(150, 163, 182, 0.28);
+}
+
+.wt-grid--matrix .wt-cell__hw-tag {
+  position: absolute;
+  left: 4px;
+  bottom: 1px;
+  z-index: 2;
+  color: #b9c5d6;
+  font: 600 7px/1 var(--label);
+  pointer-events: none;
+}
+
+.wt-grid--matrix .wt-cell--hardwired.wt-cell--hw-dim {
+  opacity: 0.42;
+}
+
+.wt-grid--matrix .wt-cell--hardwired:hover,
+.wt-grid--matrix .wt-cell--hardwired:focus-visible {
+  opacity: 1;
+  border-color: #36d4ea;
+  background: rgba(220, 230, 242, 0.09);
+}
+
+.wt-grid--matrix .wt-cell--hardwired.is-zero:hover,
+.wt-grid--matrix .wt-cell--hardwired.is-zero:focus-visible {
+  background: rgba(220, 230, 242, 0.07);
+}
+
+.wt-grid--matrix .wt-cell--hardwired.wt-cell--hw-dim:hover,
+.wt-grid--matrix .wt-cell--hardwired.wt-cell--hw-dim:focus-visible {
+  opacity: 1;
+}
+
+/* Collision cell: the Matrix slot stays primary; a compact silver HW badge sits bottom-center. */
+.wt-grid--matrix .wt-cell__hw-badge {
+  position: absolute;
+  left: 50%;
+  bottom: 1px;
+  transform: translateX(-50%);
+  z-index: 3;
+  max-width: 58px;
+  padding: 1px 3px;
+  border: 1px dashed rgba(186, 202, 224, 0.55);
+  border-radius: 2px;
+  background: rgba(17, 19, 26, 0.86);
+  color: #dce6f2;
+  font: 700 7px/1.15 var(--label);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.wt-grid--matrix .wt-cell__hw-badge.is-zero {
+  color: #87909e;
+  border-color: rgba(150, 163, 182, 0.35);
+}
+
+.wt-grid--matrix .wt-cell__hw-badge:hover {
+  border-color: #dce6f2;
+  color: #fff;
+  background: rgba(31, 35, 45, 0.96);
 }

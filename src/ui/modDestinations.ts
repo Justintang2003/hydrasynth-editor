@@ -141,6 +141,45 @@ export const freeMacroSlot = (patch: Patch, macro: number) => range(MACRO_SLOTS)
 export const CENTER_DEPTH = 512
 
 /**
+ * True for mod-matrix sources whose value swings both ways around zero (-1..+1), so a route's
+ * depth produces a symmetric ±|depth| motion range. Per the Hydrasynth source table and
+ * `liveMod.ts` / synth-processor `sourceValue`: LFO 1–5 are bipolar (ids 6–10), while
+ * LFO 1–5 Unipolar (11–15), Env 1–5 (1–5) and the remaining sources are 0..+1 unipolar.
+ * Keytrack (18), Pitch Wheel (21), MPE-X (30) and MPE-Y Relative (32) also span -1..+1.
+ */
+export function isBipolarMatrixSource(sourceId: number): boolean {
+  return (sourceId >= 6 && sourceId <= 10) || sourceId === 18 || sourceId === 21 || sourceId === 30 || sourceId === 32
+}
+
+export interface LayerArcEntry {
+  /** Depth normalized to -1..+1; for a bipolar source only its magnitude matters. */
+  norm: number
+  bipolar?: boolean
+}
+
+/**
+ * Positive / negative normalized extents of a dial's coloured outer modulation arc.
+ * Unipolar sources keep the depth's sign (positive -> positive arc, negative -> negative arc);
+ * bipolar sources extend both ways by |depth| regardless of the depth sign. Sums clamp to [-1, 1].
+ */
+export function computeLayerArcRange(entries: LayerArcEntry[]): { posNorm: number; negNorm: number } {
+  let pos = 0
+  let neg = 0
+  for (const e of entries) {
+    if (e.bipolar) {
+      const mag = Math.abs(e.norm)
+      pos += mag
+      neg -= mag
+    } else if (e.norm > 0) {
+      pos += e.norm
+    } else {
+      neg += e.norm
+    }
+  }
+  return { posNorm: Math.min(1, pos), negNorm: Math.max(-1, neg) }
+}
+
+/**
  * When `key` puts something into an empty mod matrix route or macro assignment, the depth to centre
  * with it: an empty slot's depth reads 0, which is full negative, not none.
  */

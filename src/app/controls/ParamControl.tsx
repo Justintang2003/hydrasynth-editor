@@ -9,7 +9,8 @@ import { useEditor, useGesture } from '../store'
 import { WaveMenuColumns, isWaveKey } from '../WavePicker'
 import { isModArmed } from '../modDrag'
 import { MOD_HOVER_DELAY_MS, clearModHoverDestination, setModHoverDestination } from '../modHover'
-import { modulationDepthKey, type Modulation } from '../../ui/modDestinations'
+import { getTutorModFocus, subscribeTutorModFocus } from '../tutorModFocus'
+import { computeLayerArcRange, isBipolarMatrixSource, modulationDepthKey, type Modulation } from '../../ui/modDestinations'
 import { getUiScale, toUiPoint, toUiRect, uiViewport } from '../uiScale'
 import { isMotionActive, useMotionState } from '../motionPrefs'
 
@@ -81,6 +82,11 @@ function ParamShell({
   const openTimer = useRef<number | null>(null)
   const closeTimer = useRef<number | null>(null)
   const [tip, setTip] = useState<{ left: number; top: number; placement: TipPlacement } | null>(null)
+  const tutorFocus = useSyncExternalStore(subscribeTutorModFocus, getTutorModFocus)
+  const forcedFocus = tutorFocus && tutorFocus.destKey === paramKey ? tutorFocus : null
+  const forcedRef = useRef(false)
+  forcedRef.current = Boolean(forcedFocus)
+  const wasForced = useRef(false)
 
   const clearOpen = () => {
     if (openTimer.current !== null) {
@@ -97,6 +103,7 @@ function ParamShell({
   const isDestOnly = macroNum === null
   // Close right away, cancelling any pending open or close.
   const hideTip = () => {
+    if (forcedRef.current) return
     clearOpen()
     clearClose()
     if (isDestOnly && shellRef.current?.closest('.dash')) clearModHoverDestination(paramKey)
@@ -104,6 +111,7 @@ function ParamShell({
   }
   // Give the pointer a moment to cross onto the card before closing.
   const scheduleHide = () => {
+    if (forcedRef.current) return
     clearOpen()
     if (closeTimer.current !== null) return
     closeTimer.current = window.setTimeout(() => {
@@ -140,19 +148,33 @@ function ParamShell({
     [],
   )
   useEffect(() => {
+    if (forcedFocus) {
+      wasForced.current = true
+      placeTip()
+      return
+    }
+    if (wasForced.current) {
+      wasForced.current = false
+      clearOpen()
+      clearClose()
+      setTip(null)
+      return
+    }
     if (hasTip || isDepthDragActive()) return
     clearOpen()
     clearClose()
     setTip(null)
-  }, [hasTip, rowCount])
+  }, [hasTip, rowCount, forcedFocus?.destKey, forcedFocus?.depthKey])
   useEffect(() => {
     if (!tip) return
     const close = () => {
+      if (forcedRef.current) return
       clearClose()
       setTip(null)
     }
     // Clicks anywhere outside this control and its card dismiss it.
     const away = (e: PointerEvent) => {
+      if (forcedRef.current) return
       if (shellRef.current?.contains(e.target as Node)) return
       close()
     }
@@ -387,6 +409,9 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
   const patch = useEditor((s) => s.sync?.patch)
   const set = useEditor((s) => s.set)
   const mods = useModulations().get(def.key)
+  const tutorFocus = useSyncExternalStore(subscribeTutorModFocus, getTutorModFocus)
+  const tutorRingCls = (kind: 'matrix' | 'macro') =>
+    tutorFocus?.destKey === def.key && tutorFocus.kind === kind ? ' ht-ring-active ht-ring-turning' : ''
 
   const range = def.max - def.min
   const inRange = value >= def.min && value <= def.max
@@ -411,7 +436,7 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
   // Two independent modulation layers: Mod Matrix (cyan) and Macro (violet). Each layer can
   // collect several routes/assignments on the same destination; its corner dot drags all of
   // them together by the same depth delta (preserving their relative depths).
-  type LayerEntry = { key: string; val: number; min: number; max: number; center: number; norm: number; def: ParamDef; m: Modulation }
+  type LayerEntry = { key: string; val: number; min: number; max: number; center: number; norm: number; bipolar: boolean; def: ParamDef; m: Modulation }
   type Layer = { entries: LayerEntry[]; key: string; val: number; max: number; center: number; norm: number; posNorm: number; negNorm: number; tip: string }
   const layerOf = (kind: 'matrix' | 'macro'): Layer | null => {
     const group = mods?.filter((x) => x.kind === kind) ?? []
@@ -422,11 +447,11 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
       const val = patch.get(key)
       const ctr = (d.min + d.max) * 0.5
       const norm = Math.max(-1, Math.min(1, (val - ctr) / ((d.max - d.min) * 0.5 || 1)))
-      return { key, val, min: d.min, max: d.max, center: Math.round(ctr), norm, def: d, m }
+      const bipolar = m.kind === 'matrix' && isBipolarMatrixSource(patch.get(`modmatrix${m.route}modsource`))
+      return { key, val, min: d.min, max: d.max, center: Math.round(ctr), norm, bipolar, def: d, m }
     })
     const first = entries[0]
-    const posNorm = Math.min(1, entries.reduce((s, e) => s + Math.max(0, e.norm), 0))
-    const negNorm = Math.max(-1, entries.reduce((s, e) => s + Math.min(0, e.norm), 0))
+    const { posNorm, negNorm } = computeLayerArcRange(entries)
     const netNorm = Math.max(-1, Math.min(1, entries.reduce((s, e) => s + e.norm, 0)))
     const tag = modulationLabel(first.m)
     const count = entries.length
@@ -512,14 +537,14 @@ export function Dial({ def, label, hideLabel, value, onChange }: ControlProps) {
             <div className={`dial__mod-rings ${macroL && matrixL ? '' : 'dial__mod-rings--single'}`}>
               {macroL && (
                 <div
-                  className={`dial__mod-ring dial__mod-ring--macro ${macroL.norm < 0 ? 'is-neg' : ''} ${hasBuiltin ? 'has-builtin' : ''}${liveActive ? ' is-live' : ''}`}
+                  className={`dial__mod-ring dial__mod-ring--macro ${macroL.norm < 0 ? 'is-neg' : ''} ${hasBuiltin ? 'has-builtin' : ''}${liveActive ? ' is-live' : ''}${tutorRingCls('macro')}`}
                   {...ringProps(macroL)}
                   title={hasBuiltin ? `${macroL.tip}\nBuilt-in: ${builtinTip}` : macroL.tip}
                 />
               )}
               {matrixL && (
                 <div
-                  className={`dial__mod-ring dial__mod-ring--matrix ${matrixL.norm < 0 ? 'is-neg' : ''} ${hasBuiltin ? 'has-builtin' : ''}${liveActive ? ' is-live' : ''}`}
+                  className={`dial__mod-ring dial__mod-ring--matrix ${matrixL.norm < 0 ? 'is-neg' : ''} ${hasBuiltin ? 'has-builtin' : ''}${liveActive ? ' is-live' : ''}${tutorRingCls('matrix')}`}
                   {...ringProps(matrixL)}
                   title={hasBuiltin ? `${matrixL.tip}\nBuilt-in: ${builtinTip}` : matrixL.tip}
                 />

@@ -21,6 +21,7 @@ import { CENTER_DEPTH, destinationOf, freeMacroSlot, freeRoute } from '../ui/mod
 import { param, type Patch } from '../params/patch'
 import { useEditor } from './store'
 import { getUiScale, uiViewport } from './uiScale'
+import { animateModDepthVisual } from './tutorModFocus'
 
 export type DragSource = {
   kind: 'matrix' | 'macro'
@@ -60,7 +61,30 @@ let dragMoved = false
 let directDrag = false
 let dragStartClient = { x: 0, y: 0 }
 const DRAG_THRESHOLD_PX = 6
+/** Plain (no modifier) title drags start after a short move so a click still opens the editor. */
+export const PLAIN_DRAG_THRESHOLD_PX = 5
+/** A deferred plain pointer-down on an ENV / LFO card title, held until it becomes a drag. */
+let pendingPlain: {
+  source: DragSource
+  el: Element | null
+  pointerId: number
+  startX: number
+  startY: number
+  /** Shift state at pointerdown, so ⇧-drag of an LFO title selects its Unipolar source. */
+  shiftKey: boolean
+  onDragStart?: () => void
+} | null = null
 const listeners = new Set<() => void>()
+
+/** True once a plain pointer has moved at least PLAIN_DRAG_THRESHOLD_PX from its press point. */
+export function isPlainDragThresholdPassed(startX: number, startY: number, clientX: number, clientY: number): boolean {
+  return Math.hypot(clientX - startX, clientY - startY) >= PLAIN_DRAG_THRESHOLD_PX
+}
+
+/** Resolve the source variant for a pointerdown's Shift state (LFO n -> LFO n Unipolar). */
+export function resolveDragSource(source: DragSource, shiftKey: boolean): DragSource {
+  return shiftKey && source.shifted ? { kind: source.kind, id: source.shifted.id, label: source.shifted.label } : source
+}
 const notify = () => {
   for (const l of listeners) l()
 }
@@ -164,15 +188,30 @@ function clearMarks() {
   hoveredEl = null
 }
 
-/** A click follows pointerup on the source title button; swallow it so the detail page doesn't open. */
+/** A click follows pointerup on the source title button; swallow it so the detail page doesn't open.
+ *  A new pointerdown (or the timeout) cancels it so a release outside the button never eats the next click. */
+let cancelClickSuppress: (() => void) | null = null
 function suppressNextClick() {
+  cancelClickSuppress?.()
+  let cleared = false
+  let timer = 0
+  const clear = () => {
+    if (cleared) return
+    cleared = true
+    window.removeEventListener('click', stop, true)
+    window.removeEventListener('pointerdown', clear, true)
+    window.clearTimeout(timer)
+    if (cancelClickSuppress === clear) cancelClickSuppress = null
+  }
   const stop = (ev: MouseEvent) => {
     ev.preventDefault()
     ev.stopPropagation()
-    window.removeEventListener('click', stop, true)
+    clear()
   }
+  cancelClickSuppress = clear
+  timer = window.setTimeout(clear, 400)
   window.addEventListener('click', stop, true)
-  window.setTimeout(() => window.removeEventListener('click', stop, true), 400)
+  window.addEventListener('pointerdown', clear, true)
 }
 
 function cleanup() {
@@ -342,24 +381,32 @@ function onKey(ev: KeyboardEvent) {
   }
 }
 
-function beginModDrag(e: React.PointerEvent, source: DragSource, direct: boolean): boolean {
-  if (e.button !== 0) return false
+interface DragStart {
+  source: DragSource
+  direct: boolean
+  startX: number
+  startY: number
+  toX: number
+  toY: number
+  shiftKey: boolean
+  el: Element | null
+  alreadyMoved: boolean
+}
+
+function beginDragAt(start: DragStart): boolean {
   if (state) return false
   const patch = useEditor.getState().sync?.patch
   if (!patch) return false
-  e.preventDefault()
-  e.stopPropagation()
-  const resolved: DragSource =
-    e.shiftKey && source.shifted
-      ? { kind: source.kind, id: source.shifted.id, label: source.shifted.label }
-      : source
+  clearPendingPlain()
+  const resolved = resolveDragSource(start.source, start.shiftKey)
   const scale = getUiScale() || 1
-  const pt = { x: e.clientX / scale, y: e.clientY / scale }
-  state = { source: resolved, from: pt, to: pt, hover: null, blocked: capacityBlock(resolved, patch), picking: false }
-  sourceEl = (e.currentTarget as Element | null) ?? null
-  dragMoved = false
-  directDrag = direct
-  dragStartClient = { x: e.clientX, y: e.clientY }
+  const from = { x: start.startX / scale, y: start.startY / scale }
+  const to = { x: start.toX / scale, y: start.toY / scale }
+  state = { source: resolved, from, to, hover: null, blocked: capacityBlock(resolved, patch), picking: false }
+  sourceEl = start.el
+  dragMoved = start.alreadyMoved
+  directDrag = start.direct
+  dragStartClient = { x: start.startX, y: start.startY }
   markTargets(resolved, patch)
   document.documentElement.classList.add('mod-dragging')
   window.addEventListener('pointermove', onMove, true)
@@ -368,6 +415,71 @@ function beginModDrag(e: React.PointerEvent, source: DragSource, direct: boolean
   window.addEventListener('keydown', onKey, true)
   notify()
   return true
+}
+
+function beginModDrag(e: React.PointerEvent, source: DragSource, direct: boolean): boolean {
+  if (e.button !== 0) return false
+  if (state) return false
+  const patch = useEditor.getState().sync?.patch
+  if (!patch) return false
+  e.preventDefault()
+  e.stopPropagation()
+  return beginDragAt({
+    source,
+    direct,
+    startX: e.clientX,
+    startY: e.clientY,
+    toX: e.clientX,
+    toY: e.clientY,
+    shiftKey: e.shiftKey,
+    el: (e.currentTarget as Element | null) ?? null,
+    alreadyMoved: false,
+  })
+}
+
+function clearPendingPlain() {
+  if (!pendingPlain) return
+  pendingPlain = null
+  window.removeEventListener('pointermove', onPendingMove, true)
+  window.removeEventListener('pointerup', onPendingUp, true)
+  window.removeEventListener('pointercancel', onPendingCancel, true)
+  window.removeEventListener('keydown', onPendingKey, true)
+  window.removeEventListener('blur', onPendingCancel)
+}
+
+function onPendingMove(ev: PointerEvent) {
+  const p = pendingPlain
+  if (!p || ev.pointerId !== p.pointerId) return
+  if (!isPlainDragThresholdPassed(p.startX, p.startY, ev.clientX, ev.clientY)) return
+  const { source, el, startX, startY, shiftKey, onDragStart } = p
+  clearPendingPlain()
+  if (
+    beginDragAt({
+      source,
+      direct: false,
+      startX,
+      startY,
+      toX: ev.clientX,
+      toY: ev.clientY,
+      shiftKey,
+      el,
+      alreadyMoved: true,
+    })
+  ) {
+    onDragStart?.()
+  }
+}
+
+function onPendingUp(ev: PointerEvent) {
+  if (pendingPlain && ev.pointerId === pendingPlain.pointerId) clearPendingPlain()
+}
+
+function onPendingCancel() {
+  clearPendingPlain()
+}
+
+function onPendingKey(ev: KeyboardEvent) {
+  if (ev.key === 'Escape') clearPendingPlain()
 }
 
 /**
@@ -379,6 +491,34 @@ function beginModDrag(e: React.PointerEvent, source: DragSource, direct: boolean
 export function startModDrag(e: React.PointerEvent, source: DragSource): boolean {
   if (!(e.metaKey || e.ctrlKey || armed) || e.button !== 0) return false
   return beginModDrag(e, source, false)
+}
+
+/**
+ * Plain left-button press on an ENV / LFO title (no modifier, Mod mode not armed): wait for
+ * the pointer to move ≥ PLAIN_DRAG_THRESHOLD_PX before starting a mod-source drag, so a
+ * stationary press still clicks through to the detail editor. Pointerdown is not prevented,
+ * keyboard clicks keep working, and pointerup/cancel/blur/Escape clean the pending listeners.
+ */
+export function startModDragDeferred(e: React.PointerEvent, source: DragSource, onDragStart?: () => void): boolean {
+  if (e.metaKey || e.ctrlKey || armed || e.button !== 0) return false
+  if (state) return false
+  if (!useEditor.getState().sync?.patch) return false
+  clearPendingPlain()
+  pendingPlain = {
+    source,
+    el: (e.currentTarget as Element | null) ?? null,
+    pointerId: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    shiftKey: e.shiftKey,
+    onDragStart,
+  }
+  window.addEventListener('pointermove', onPendingMove, true)
+  window.addEventListener('pointerup', onPendingUp, true)
+  window.addEventListener('pointercancel', onPendingCancel, true)
+  window.addEventListener('keydown', onPendingKey, true)
+  window.addEventListener('blur', onPendingCancel)
+  return true
 }
 
 /**
@@ -650,7 +790,18 @@ export async function animateModRoute(opts: AnimateModRouteOptions): Promise<Ani
   cleanup()
 
   if (depthKey) {
-    useEditor.getState().set(depthKey, finalDepth)
+    const visual = await animateModDepthVisual({
+      kind: opts.source.kind,
+      depthKey,
+      depth: finalDepth,
+      from: initialDepth,
+      targetKey: opts.targetKey,
+      durationMs: 760,
+      shouldAbort: opts.shouldAbort,
+    })
+    if (visual.cancelled) {
+      return { route, slot, depth: finalDepth, source: opts.source.label, targetKey: opts.targetKey, cancelled: true }
+    }
   }
   return { route, slot, depth: finalDepth, source: opts.source.label, targetKey: opts.targetKey }
 }

@@ -148,10 +148,79 @@ describe('LFO playhead interpolation', () => {
 
     p.set('lfo1oneshot', 1)
     const once = lfoShape(p, 1)
-    expect(lfoCursorX(once, { oneShot: true, running: true, elapsed: 0, delay: 1, rawCycles: 0 })).toBe(0)
-    expect(lfoCursorX(once, { oneShot: true, running: true, elapsed: once.window / 2, delay: 1, rawCycles: 0 })).toBeCloseTo(0.5, 12)
-    expect(lfoCursorX(once, { oneShot: true, running: true, elapsed: once.window, delay: 1, rawCycles: 0 })).toBe(1)
-    expect(lfoCursorX(once, { oneShot: true, running: true, elapsed: once.window * 2, delay: 1, rawCycles: 0 })).toBe(1)
+    expect(once.period).toBeCloseTo(1, 6)
+    expect(once.cycles).toBe(1)
+    const cycleSpan = once.period / once.window
+    const endX = once.delayX + cycleSpan
+    // Delay band advances 0..delayX; the integrated 0..1 phase maps over one drawn cycle
+    // [delay/window .. (delay+period)/window]; done holds at the phase-0 tail start.
+    const onceLive = { oneShot: true, running: true, elapsed: 0, delay: 1, rawCycles: 0, phase: 0, oneShotDone: false }
+    expect(lfoCursorX(once, onceLive)).toBe(0)
+    expect(lfoCursorX(once, { ...onceLive, elapsed: 0.5 })).toBeCloseTo(0.5 * once.delayX, 12)
+    expect(lfoCursorX(once, { ...onceLive, elapsed: 1, phase: 0 })).toBeCloseTo(once.delayX, 12)
+    expect(lfoCursorX(once, { ...onceLive, elapsed: 1.25, phase: 0.25 })).toBeCloseTo(once.delayX + 0.25 * cycleSpan, 12)
+    expect(lfoCursorX(once, { ...onceLive, elapsed: 1.75, phase: 0.75 })).toBeCloseTo(once.delayX + 0.75 * cycleSpan, 12)
+    expect(lfoCursorX(once, { ...onceLive, elapsed: 2, phase: 1 })).toBeCloseTo(endX, 12)
+    // Fallback without explicit phase uses elapsed since Delay / static period.
+    expect(lfoCursorX(once, { ...onceLive, phase: undefined, elapsed: 1.75 })).toBeCloseTo(once.delayX + 0.75 * cycleSpan, 12)
+    expect(lfoCursorX(once, { ...onceLive, elapsed: once.window, phase: 0, oneShotDone: true })).toBeCloseTo(endX, 12)
+    expect(lfoCursorX(once, { ...onceLive, elapsed: once.window * 2, phase: 0, oneShotDone: true })).toBeCloseTo(endX, 12)
+  })
+
+  it('keeps large rawCycles cursor continuous with fixed cycles (Rate modulation must not resize the window)', () => {
+    const baseRaw = 449 // ~1 Hz (cycles = 2, below the 16-cycle cap)
+    const p = makeLfo(baseRaw, 0)
+    const shape = lfoShape(p, 1)
+    const cycles = shape.cycles
+    expect(cycles).toBeGreaterThan(1)
+    // The static shape is built from the base Rate; using the live modulated Rate would
+    // yield a different cycles count and a teleporting cursor at large rawCycles.
+    const baseShape = lfoShape(p, 1, (k) => (k === 'lfo1ratesyncoff' ? baseRaw : p.get(k)))
+    const liveShape = lfoShape(p, 1, (k) => (k === 'lfo1ratesyncoff' ? 560 : p.get(k)))
+    expect(liveShape.cycles).not.toBeCloseTo(baseShape.cycles, 2)
+    const bigRaw = 1e6 + 0.25
+    const baseX = lfoCursorX(shape, { oneShot: false, running: true, elapsed: 0, delay: 0, rawCycles: bigRaw })
+    const liveX = lfoCursorX(liveShape, { oneShot: false, running: true, elapsed: 0, delay: 0, rawCycles: bigRaw })
+    expect(Math.abs(baseX - liveX)).toBeGreaterThan(0.001)
+    expect(baseX).toBeCloseTo(lfoCursorX(shape, { oneShot: false, running: true, elapsed: 0, delay: 0, rawCycles: 0.25 }), 8)
+    // Walking across a raw-cycle wrap at huge rawCycles only has the normal single wrap jump.
+    let prevX = -1
+    let wraps = 0
+    const start = 1e6 + cycles - 0.3
+    for (let i = 0; i < 30; i++) {
+      const raw = start + i * 0.03
+      const x = lfoCursorX(shape, { oneShot: false, running: true, elapsed: 0, delay: 0, rawCycles: raw })
+      const expected = (((raw % cycles) + cycles) % cycles) / cycles
+      expect(x).toBeCloseTo(expected, 10)
+      if (prevX >= 0 && x < prevX) {
+        wraps++
+        expect(prevX).toBeGreaterThan(0.9)
+        expect(x).toBeLessThan(0.1)
+      }
+      prevX = x
+    }
+    expect(wraps).toBe(1)
+  })
+
+  it('maps One-Shot cursor on the integrated phase across delay and holds after done', () => {
+    const p = makeLfo(449, 0) // 1 Hz
+    p.set('lfo1oneshot', 1)
+    p.set('lfo1delaysyncoff', 64) // 0.448 s
+    p.set('lfo1fadeinsyncoff', 0)
+    const shape = lfoShape(p, 1)
+    expect(shape.oneShot).toBe(true)
+    expect(shape.period).toBeCloseTo(1, 6)
+    expect(shape.delayX).toBeCloseTo(0.448 / (0.448 + 2), 10)
+    const span = shape.period / shape.window
+    const endX = shape.delayX + span
+    const live = { oneShot: true, running: true, elapsed: 0.448, delay: 0.448, rawCycles: 0, oneShotDone: false }
+    expect(lfoCursorX(shape, { ...live, phase: 0 })).toBeCloseTo(shape.delayX, 10)
+    expect(lfoCursorX(shape, { ...live, phase: 0.25 })).toBeCloseTo(shape.delayX + 0.25 * span, 10)
+    expect(lfoCursorX(shape, { ...live, phase: 0.5 })).toBeCloseTo(shape.delayX + 0.5 * span, 10)
+    expect(lfoCursorX(shape, { ...live, phase: 0.75 })).toBeCloseTo(shape.delayX + 0.75 * span, 10)
+    expect(lfoCursorX(shape, { ...live, phase: 1 })).toBeCloseTo(endX, 10)
+    expect(lfoCursorX(shape, { ...live, elapsed: 0.224, phase: 0 })).toBeCloseTo(0.5 * shape.delayX, 10)
+    expect(lfoCursorX(shape, { ...live, elapsed: 2, phase: 0, oneShotDone: true })).toBeCloseTo(endX, 10)
   })
 
   it('clamps outside the curve and takes the right-hand point on a vertical segment', () => {

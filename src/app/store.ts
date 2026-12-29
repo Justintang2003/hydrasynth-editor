@@ -22,6 +22,8 @@ import {
 } from '../sysex/patchMetaCache'
 import { HydrasynthSession } from '../sysex/session'
 import { CENTER_DEPTH, destinationOf, freeMacroSlot, freeRoute, newSlotDepth, type Modulation } from '../ui/modDestinations'
+import { bpmSyncEdits } from '../ui/bpmSyncConvert'
+import { getDrawBpm } from '../ui/shapes'
 import demoDump from '../../test/fixtures/sawexpressive.syx.hex?raw'
 import { inSlotOrder, runBackup, type BackupProgress } from '../library/backup'
 import { BackupFileError, backupFileName, decodeBackup, encodeBackup, type StoredPatch } from '../library/backupFile'
@@ -856,6 +858,18 @@ export const useEditor = create<EditorState>((set, get) => ({
   set(key, value) {
     const put = (k: string, v: number) => (patchSync ? patchSync.set(k, v) : demoEdit(set, get, (p) => p.set(k, v), k, labelFor(k)))
     const patch = get().sync?.patch
+    // BPM sync switches convert every shared-byte syncoff/syncon pair to the closest legal
+    // value in the incoming mode, as one undo step (UI edits only; PatchSync.set keeps its own
+    // raw/inactive-mode semantics for hardware-sent params and direct API tests).
+    if (patch) {
+      const edits = bpmSyncEdits(patch, key, value, getDrawBpm())
+      if (edits.length > 1) {
+        get().grouped(labelFor(key), () => {
+          for (const edit of edits) put(edit.key, edit.value)
+        })
+        return
+      }
+    }
     // An FX preset sets the type's five params too, in the same undo step.
     const preset = fxPresetValues(key, value)
     if (preset) {

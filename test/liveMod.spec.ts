@@ -83,6 +83,19 @@ function setupEnv(p: Patch, n = 1) {
   for (let i = 2; i <= 4; i++) p.set(`${k}trigsrc${i}`, 0)
 }
 
+/** Route LFO 2 (2 Hz sine, free-running) into LFO 1 Rate with a moderate depth. */
+function setupRateMod(p: Patch) {
+  setupLfo(p, 2)
+  p.set('lfo2trigsync', 2)
+  p.set('lfo2wave', 0) // Sine
+  p.set('lfo2ratesyncoff', 529) // ~2 Hz
+  p.set('lfo2level', 1024)
+  p.set('lfo2phase', 0)
+  p.set('modmatrix1modsource', 7) // LFO 2
+  p.set('modmatrix1modtarget', 144) // LFO 1 Rate
+  p.set('modmatrix1depth', 560) // +0.094 -> +/-96 raw around the base Rate
+}
+
 beforeEach(() => {
   setDrawBpm(120)
 })
@@ -379,5 +392,105 @@ describe('liveMod real-time engine', () => {
     h.noteOn(60)
     h.tick(0.25)
     expect(getLfoLiveState(0).phase).toBeCloseTo(0.5, 2)
+  })
+
+  it('integrates triggered LFO phase monotonically when Rate is modulated by another LFO (trigsync 0/1)', () => {
+    for (const trigsync of [0, 1]) {
+      const p = cleanPatch()
+      setupLfo(p)
+      p.set('lfo1trigsync', trigsync)
+      setupRateMod(p)
+      const h = harness(p)
+      h.noteOn(60)
+      let prev = -1
+      const increments: number[] = []
+      for (let k = 0; k < 80; k++) {
+        h.tick(0.05)
+        const st = getLfoLiveState(0)
+        expect(st.rawCycles).toBeGreaterThan(prev)
+        increments.push(st.rawCycles - prev)
+        prev = st.rawCycles
+      }
+      // Rate modulation really changes the per-tick phase step, but never runs backwards.
+      const maxStep = Math.max(...increments)
+      const minStep = Math.min(...increments)
+      expect(maxStep / minStep).toBeGreaterThan(1.3)
+      expect(getLfoLiveState(0).rawCycles).toBeGreaterThan(1)
+    }
+  })
+
+  it('integrates One-Shot phase monotonically under modulated Rate and holds phase 0 after finishing', () => {
+    const p = cleanPatch()
+    setupLfo(p)
+    p.set('lfo1oneshot', 1)
+    setupRateMod(p)
+    const h = harness(p)
+    h.noteOn(60)
+    let prevPhase = 0
+    let sawDone = false
+    let increments: number[] = []
+    for (let k = 0; k < 80; k++) {
+      h.tick(0.05)
+      const st = getLfoLiveState(0)
+      if (!st.oneShotDone) {
+        expect(st.phase).toBeGreaterThanOrEqual(prevPhase)
+        if (!sawDone) increments.push(st.phase - prevPhase)
+        prevPhase = st.phase
+      } else {
+        expect(st.phase).toBe(0)
+        sawDone = true
+      }
+    }
+    expect(sawDone).toBe(true)
+    expect(Math.max(...increments.filter((v) => v > 0)) / Math.min(...increments.filter((v) => v > 0))).toBeGreaterThan(1.3)
+    // Holding phase 0 after completion must not restart from the beginning on later ticks.
+    for (let k = 0; k < 5; k++) {
+      h.tick(0.05)
+      const st = getLfoLiveState(0)
+      expect(st.oneShotDone).toBe(true)
+      expect(st.phase).toBe(0)
+    }
+    // A fresh Note-On restarts the One-Shot cleanly.
+    h.noteOff(60)
+    h.noteOn(60)
+    h.tick(0.05)
+    const restarted = getLfoLiveState(0)
+    expect(restarted.oneShotDone).toBe(false)
+    expect(restarted.phase).toBeGreaterThan(0)
+  })
+
+  it('advances free-run Step One-Shot by incremental phase integration without backward/jump steps under modulated Rate', () => {
+    const p = cleanPatch()
+    setupLfo(p)
+    p.set('lfo1wave', 10) // Step
+    p.set('lfo1oneshot', 2) // Step
+    p.set('lfo1trigsync', 2) // free-run
+    p.set('lfo1steps', 4)
+    p.set('lfo1step1', 0)
+    p.set('lfo1step2', 1024)
+    p.set('lfo1step3', 512)
+    p.set('lfo1step4', 1024)
+    setupRateMod(p)
+    const h = harness(p)
+    let prev = -1
+    let prevStep = -1
+    const inc: number[] = []
+    for (let k = 0; k < 80; k++) {
+      h.tick(0.05)
+      const st = getLfoLiveState(0)
+      expect(st.rawCycles).toBeGreaterThan(prev)
+      inc.push(st.rawCycles - prev)
+      prev = st.rawCycles
+      const step = Math.floor(st.rawCycles * 4 + 1e-9)
+      expect(step).toBeGreaterThanOrEqual(prevStep)
+      expect(step - prevStep).toBeLessThanOrEqual(1)
+      prevStep = step
+    }
+    expect(Math.max(...inc) / Math.min(...inc)).toBeGreaterThan(1.3)
+    expect(prevStep).toBeGreaterThanOrEqual(1)
+    // reset() clears the step integrator and the one-shot latch
+    __liveModTest.reset()
+    expect(getLfoLiveState(0).rawCycles).toBe(0)
+    expect(getLfoLiveState(0).oneShotDone).toBe(false)
   })
 })

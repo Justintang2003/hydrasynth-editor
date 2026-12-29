@@ -67,28 +67,92 @@ function centerInRoot(el: Element, rootRect: DOMRect, scale: number): { x: numbe
   }
 }
 
-function cablePath(c: CableSpec, height: number): string {
-  const dx = c.x2 - c.x1
-  const dy = c.y2 - c.y1
-  const dist = Math.hypot(dx, dy)
-  // Keep cables inside the Overview frame: gentle downward sag in the upper/mid area,
-  // gentle upward arch when anchored near the bottom bar (Macros / Expressive Sources).
-  const maxY = Math.max(c.y1, c.y2)
-  const sag = Math.min(44, Math.max(12, dist * 0.12))
-  const dir = maxY > height * 0.8 ? -1 : 1
-  const droop = dir * sag + c.spread * 14
-  const c1x = c.x1 + dx * 0.28
-  const c1y = c.y1 + dy * 0.15 + droop
-  const c2x = c.x2 - dx * 0.28
-  const c2y = c.y2 - dy * 0.15 + droop
-  return `M ${c.x1.toFixed(1)} ${c.y1.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${c.x2.toFixed(1)} ${c.y2.toFixed(1)}`
+const clampCable = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
+export interface CableCurve {
+  x1: number
+  y1: number
+  c1x: number
+  c1y: number
+  c2x: number
+  c2y: number
+  x2: number
+  y2: number
 }
 
-function computeCables(
+/** Cubic Bezier geometry for one cable, with endpoints/control points clamped inside the Overview
+ *  box (`overflow: hidden` then never clips droops yet also never triggers page scrollbars). */
+export function cableCurve(
+  c: Pick<CableSpec, 'x1' | 'y1' | 'x2' | 'y2' | 'spread'>,
+  width: number,
+  height: number,
+): CableCurve {
+  const w = Math.max(0, width)
+  const h = Math.max(0, height)
+  const x1 = clampCable(c.x1, 0, w)
+  const y1 = clampCable(c.y1, 0, h)
+  const x2 = clampCable(c.x2, 0, w)
+  const y2 = clampCable(c.y2, 0, h)
+  const dx = x2 - x1
+  const dy = y2 - y1
+  const dist = Math.hypot(dx, dy)
+  // Gentle downward sag in the upper/mid area, gentle upward arch near the bottom bar
+  // (Macros / Expressive Sources). Keep the curve comfortably inside 0..width/height.
+  const maxY = Math.max(y1, y2)
+  const sag = Math.min(44, Math.max(12, dist * 0.12))
+  const dir = maxY > h * 0.8 ? -1 : 1
+  const droop = dir * sag + c.spread * 14
+  return {
+    x1,
+    y1,
+    c1x: clampCable(x1 + dx * 0.28, 0, w),
+    c1y: clampCable(y1 + dy * 0.15 + droop, 0, h),
+    c2x: clampCable(x2 - dx * 0.28, 0, w),
+    c2y: clampCable(y2 - dy * 0.15 + droop, 0, h),
+    x2,
+    y2,
+  }
+}
+
+export function cablePath(
+  c: Pick<CableSpec, 'x1' | 'y1' | 'x2' | 'y2' | 'spread'>,
+  width: number,
+  height: number,
+): string {
+  const p = cableCurve(c, width, height)
+  return `M ${p.x1.toFixed(1)} ${p.y1.toFixed(1)} C ${p.c1x.toFixed(1)} ${p.c1y.toFixed(1)}, ${p.c2x.toFixed(1)} ${p.c2y.toFixed(1)}, ${p.x2.toFixed(1)} ${p.y2.toFixed(1)}`
+}
+
+export interface CableLayout {
+  width: number
+  height: number
+  cables: CableSpec[]
+}
+
+/** True when the measured layout carries no meaningful change (position jitter < 0.5 px). */
+export function cableLayoutsEqual(a: CableLayout, b: CableLayout): boolean {
+  if (Math.abs(a.width - b.width) >= 0.5 || Math.abs(a.height - b.height) >= 0.5) return false
+  if (a.cables.length !== b.cables.length) return false
+  for (let i = 0; i < a.cables.length; i++) {
+    const ca = a.cables[i], cb = b.cables[i]
+    if (
+      ca.id !== cb.id || ca.kind !== cb.kind || ca.sourceToken !== cb.sourceToken ||
+      ca.destKey !== cb.destKey || ca.color !== cb.color ||
+      ca.liveSourceId !== cb.liveSourceId || ca.macroNum !== cb.macroNum ||
+      ca.sourceEl !== cb.sourceEl || ca.destEl !== cb.destEl ||
+      Math.abs(ca.norm - cb.norm) > 1e-4 || Math.abs(ca.spread - cb.spread) > 1e-4 ||
+      Math.abs(ca.x1 - cb.x1) >= 0.5 || Math.abs(ca.y1 - cb.y1) >= 0.5 ||
+      Math.abs(ca.x2 - cb.x2) >= 0.5 || Math.abs(ca.y2 - cb.y2) >= 0.5
+    ) return false
+  }
+  return true
+}
+
+export function computeCables(
   root: HTMLElement,
   patch: Patch,
   filter: PatchingFilter,
-): { width: number; height: number; cables: CableSpec[] } {
+): CableLayout {
   const scale = getUiScale() || 1
   const rootRect = root.getBoundingClientRect()
   const width = rootRect.width / scale
@@ -225,23 +289,36 @@ export function PatchCablesOverlay({
   hover: ModHoverState
   filter?: PatchingFilter
 }) {
-  const svgRef = useRef<SVGSVGElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
   const motionState = useMotionState()
   const cableLiveOn = isMotionActive(motionState, 'cableLive')
-  const [hoverInfo, setHoverInfo] = useState<{ card: Element | null; sourceEl: HTMLElement | null }>({
-    card: null,
-    sourceEl: null,
-  })
-  const [layout, setLayout] = useState<{ width: number; height: number; cables: CableSpec[] }>({
+  const cableFlowOn = isMotionActive(motionState, 'cableFlow')
+  const cableNodesOn = isMotionActive(motionState, 'cableNodes')
+  const cableFocusOn = isMotionActive(motionState, 'cableFocus')
+  const [layout, setLayout] = useState<CableLayout>({
     width: 0,
     height: 0,
     cables: [],
   })
+  const layoutRef = useRef<CableLayout>(layout)
+  const hoverRef = useRef(hover)
+  const hoverInfoRef = useRef<{ card: Element | null; sourceEl: HTMLElement | null }>({
+    card: null,
+    sourceEl: null,
+  })
+  const invalidateRef = useRef<(() => void) | null>(null)
 
   useLayoutEffect(() => {
     const root = rootRef.current
     if (!root) return
-    const measure = () => setLayout(computeCables(root, patch, filter))
+    const measure = () => {
+      if (!root.isConnected) return
+      const next = computeCables(root, patch, filter)
+      // ResizeObserver must never loop on sub-pixel jitter or an identical remeasure.
+      if (cableLayoutsEqual(layoutRef.current, next)) return
+      layoutRef.current = next
+      setLayout(next)
+    }
     measure()
     const raf = window.requestAnimationFrame(measure)
     const ro = new ResizeObserver(measure)
@@ -254,28 +331,32 @@ export function PatchCablesOverlay({
     }
   }, [rootRef, patch, revision, filter])
 
+  // Keep the latest call-site hover props in refs so hover changes redraw the canvas without
+  // restarting its animation loop.
+  useEffect(() => {
+    hoverRef.current = hover
+    invalidateRef.current?.()
+  }, [hover])
+
   // Hovering a module card focuses its cables; over an individual source element (e.g. an
   // Expressive Sources chip or a macro knob) focus only that source's cables immediately.
   useEffect(() => {
     const root = rootRef.current
     if (!root) return
-    let lastCard: Element | null = null
-    let lastSource: HTMLElement | null = null
+    const info = hoverInfoRef.current
+    const apply = (card: Element | null, sourceEl: HTMLElement | null) => {
+      if (card === info.card && sourceEl === info.sourceEl) return
+      info.card = card
+      info.sourceEl = sourceEl
+      invalidateRef.current?.()
+    }
     const onMove = (e: PointerEvent) => {
       const target = e.target as Element | null
       const card = target?.closest?.('.dash-card') ?? null
       const sourceEl = (target?.closest?.('[data-mod-source]') as HTMLElement | null) ?? null
-      if (card === lastCard && sourceEl === lastSource) return
-      lastCard = card
-      lastSource = sourceEl
-      setHoverInfo({ card, sourceEl })
+      apply(card, sourceEl)
     }
-    const onLeave = () => {
-      if (!lastCard && !lastSource) return
-      lastCard = null
-      lastSource = null
-      setHoverInfo({ card: null, sourceEl: null })
-    }
+    const onLeave = () => apply(null, null)
     root.addEventListener('pointermove', onMove)
     root.addEventListener('pointerleave', onLeave)
     return () => {
@@ -284,115 +365,164 @@ export function PatchCablesOverlay({
     }
   }, [rootRef])
 
-  // Live breathing brightness: modulate cable opacity/glow straight on the SVG DOM at ~20 Hz.
+  // Single transparent 2D canvas renders all dashed cables, Gaussian glow (shadowBlur) and
+  // endpoint pulses in one compositing texture — zero CSS/SVG filters, zero Chrome flicker.
   useEffect(() => {
     if (!layout.cables.length) return
-    const reduce = motionState.prefs.followSystem && motionState.systemReduce
-    const liveOn = motionState.prefs.enabled && !reduce && motionState.prefs.cableLive
-    const stopLive = liveOn ? subscribeLiveMod(() => {}) : () => {}
-    const paint = () => {
-      const svg = svgRef.current
-      if (!svg) return
-      const groups = svg.querySelectorAll<SVGGElement>('[data-cable-idx]')
-      groups.forEach((g) => {
-        const c = layout.cables[Number(g.dataset.cableIdx)]
-        if (!c) return
-        let live = 0
-        if (liveOn) {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const dpr = Math.min(typeof window !== 'undefined' && window.devicePixelRatio ? window.devicePixelRatio : 1, 2)
+    canvas.width = Math.round(layout.width * dpr)
+    canvas.height = Math.round(layout.height * dpr)
+    canvas.style.width = `${layout.width}px`
+    canvas.style.height = `${layout.height}px`
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const stopLive = cableLiveOn ? subscribeLiveMod(() => {}) : () => {}
+    const cables = layout.cables
+    const alphaCur = new Float32Array(cables.length).fill(-1)
+    const liveCur = new Float32Array(cables.length).fill(0)
+    let elapsed = 0
+    let lastTs = 0
+    let raf: number | null = null
+    const shouldAnimate = cableFlowOn || cableNodesOn || cableLiveOn
+    const W = layout.width
+    const H = layout.height
+    const TAU = Math.PI * 2
+
+    const draw = (dt: number, snap: boolean): boolean => {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.clearRect(0, 0, W, H)
+      const hoverNow = hoverRef.current
+      const info = hoverInfoRef.current
+      const cardFocus =
+        info.card &&
+        !info.card.classList.contains('dash-expr-card') &&
+        !info.card.classList.contains('dash-macro-card')
+          ? info.card
+          : null
+      const hasHover = Boolean(hoverNow.source || hoverNow.destination || info.sourceEl || cardFocus)
+      const hoverTokens = hoverNow.source ? new Set(hoverNow.source.split(/\s+/).filter(Boolean)) : null
+      const hoverDests = hoverNow.source ? new Set(destinationKeysForSourceTokens(patch, [...hoverTokens!])) : null
+      const isFocused = (c: CableSpec): boolean => {
+        if (info.sourceEl) {
+          if (c.sourceEl === info.sourceEl) return true
+          if (hoverTokens && hoverTokens.has(c.sourceToken)) return true
+          return false
+        }
+        if (hoverNow.source || hoverNow.destination) {
+          if (hoverNow.destination && c.destKey === hoverNow.destination) return true
+          if (hoverTokens && hoverTokens.has(c.sourceToken)) return true
+          if (hoverDests && hoverDests.has(c.destKey) && hoverTokens && hoverTokens.has(c.sourceToken)) return true
+          return false
+        }
+        if (cardFocus && ((c.sourceEl && cardFocus.contains(c.sourceEl)) || (c.destEl && cardFocus.contains(c.destEl)))) {
+          return true
+        }
+        return false
+      }
+
+      const liveK = dt > 0 ? 1 - Math.exp(-dt / 0.25) : 1
+      const focusK = cableFocusOn && dt > 0 ? 1 - Math.exp(-dt / 0.055) : 1
+      let focusConverging = false
+      for (let i = 0; i < cables.length; i++) {
+        const c = cables[i]
+        const amt = Math.max(0, Math.min(1, Math.abs(c.norm)))
+        const focused = isFocused(c)
+        let liveTarget = 0
+        if (cableLiveOn) {
           if (c.macroNum !== undefined) {
-            live = Math.abs(patch.get(`macro${c.macroNum}panelvalue`) / 1024)
+            liveTarget = Math.abs(patch.get(`macro${c.macroNum}panelvalue`) / 1024)
           } else if (c.liveSourceId !== undefined) {
             const raw = getLiveSourceValue(c.liveSourceId)
-            live = Number.isFinite(raw) ? Math.min(1, Math.abs(raw)) : 0
+            liveTarget = Number.isFinite(raw) ? Math.min(1, Math.abs(raw)) : 0
           }
         }
-        const amt = Math.abs(c.norm)
-        const boost = live * (0.28 + 0.35 * amt)
-        const opacity = Math.min(1, 0.2 + 0.65 * amt + boost)
-        const width = 1.0 + 1.35 * amt + live * 0.55
-        g.style.setProperty('--cable-opacity', opacity.toFixed(3))
-        g.style.setProperty('--cable-width', `${width.toFixed(2)}px`)
-      })
+        if (snap) liveCur[i] = liveTarget
+        else liveCur[i] += (liveTarget - liveCur[i]) * liveK
+        const live = cableLiveOn ? liveCur[i] : 0
+        const baseAlpha = Math.max(0, Math.min(1, 0.2 + 0.65 * amt + live * (0.28 + 0.35 * amt)))
+        const targetAlpha = focused ? 1 : hasHover ? 0.055 : baseAlpha
+        let alpha: number
+        if (snap || alphaCur[i] < 0) alpha = targetAlpha
+        else if (cableFocusOn) {
+          alpha = alphaCur[i] + (targetAlpha - alphaCur[i]) * focusK
+          if (Math.abs(targetAlpha - alpha) > 0.002) focusConverging = true
+        } else alpha = targetAlpha
+        alphaCur[i] = alpha
+
+        const curve = cableCurve(c, W, H)
+        const baseWidth = 1 + 1.35 * amt
+        const glow = amt > 0.42 || focused
+        const dur = Math.max(0.05, 3.4 - 2.0 * amt)
+        ctx.globalAlpha = alpha
+        ctx.strokeStyle = c.color
+        ctx.lineWidth = baseWidth + (focused ? 1 : 0)
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        ctx.setLineDash([6, 5])
+        ctx.lineDashOffset = cableFlowOn ? 22 - 22 * ((elapsed / dur) % 1) : 0
+        ctx.shadowColor = glow ? c.color : 'transparent'
+        ctx.shadowBlur = glow ? (focused ? 10 : 6) : 0
+        ctx.beginPath()
+        ctx.moveTo(curve.x1, curve.y1)
+        ctx.bezierCurveTo(curve.c1x, curve.c1y, curve.c2x, curve.c2y, curve.x2, curve.y2)
+        ctx.stroke()
+        ctx.setLineDash([])
+
+        // Endpoint circles: pure alpha pulse (no geometry/bounds changes).
+        const nodeDur = focused ? 1.1 : 2.4
+        const nodePulse = cableNodesOn
+          ? 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(TAU * ((elapsed + (i % 7) * 0.35) / nodeDur)))
+          : 1
+        ctx.globalAlpha = Math.max(0, Math.min(1, alpha * nodePulse))
+        ctx.shadowBlur = glow ? (focused ? 8 : 4) : 0
+        ctx.shadowColor = glow ? c.color : 'transparent'
+        const srcR = focused ? 3.8 : 2.8
+        ctx.beginPath()
+        ctx.arc(curve.x1, curve.y1, srcR, 0, TAU)
+        ctx.fillStyle = c.color
+        ctx.fill()
+        const dstR = focused ? 4.4 : 3.2
+        ctx.beginPath()
+        ctx.arc(curve.x2, curve.y2, dstR, 0, TAU)
+        ctx.fillStyle = '#121216'
+        ctx.fill()
+        ctx.strokeStyle = c.color
+        ctx.lineWidth = 1.4
+        ctx.stroke()
+        ctx.shadowBlur = 0
+        ctx.shadowColor = 'transparent'
+        ctx.globalAlpha = 1
+      }
+      return focusConverging
     }
-    paint()
-    if (!liveOn) return
-    const timer = window.setInterval(paint, 50)
+
+    const frame = (ts: number) => {
+      raf = null
+      const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 1 / 60
+      lastTs = ts
+      elapsed += dt
+      const keep = draw(dt, false) || shouldAnimate
+      if (keep) raf = window.requestAnimationFrame(frame)
+    }
+    const invalidate = () => {
+      if (raf !== null) return
+      lastTs = 0
+      raf = window.requestAnimationFrame(frame)
+    }
+    invalidateRef.current = invalidate
+    draw(0, true)
+    if (shouldAnimate) invalidate()
+
     return () => {
-      window.clearInterval(timer)
+      if (invalidateRef.current === invalidate) invalidateRef.current = null
+      if (raf !== null) window.cancelAnimationFrame(raf)
       stopLive()
     }
-  }, [layout.cables, patch, motionState])
+  }, [layout, patch, motionState, cableLiveOn, cableFlowOn, cableNodesOn, cableFocusOn])
 
   if (!layout.width || !layout.height || !layout.cables.length) return null
 
-  const cardFocus =
-    hoverInfo.card &&
-    !hoverInfo.card.classList.contains('dash-expr-card') &&
-    !hoverInfo.card.classList.contains('dash-macro-card')
-      ? hoverInfo.card
-      : null
-  const hasHover = Boolean(hover.source || hover.destination || hoverInfo.sourceEl || cardFocus)
-  const hoverTokens = hover.source ? new Set(hover.source.split(/\s+/).filter(Boolean)) : null
-  const hoverDests = hover.source ? new Set(destinationKeysForSourceTokens(patch, [...hoverTokens!])) : null
-
-  const isFocused = (c: CableSpec): boolean => {
-    // A specific source element under the pointer (expression chip, macro knob, source title)
-    // wins and highlights exactly its own cables, immediately.
-    if (hoverInfo.sourceEl) {
-      if (c.sourceEl === hoverInfo.sourceEl) return true
-      if (hoverTokens && hoverTokens.has(c.sourceToken)) return true
-      return false
-    }
-    if (hover.source || hover.destination) {
-      if (hover.destination && c.destKey === hover.destination) return true
-      if (hoverTokens && hoverTokens.has(c.sourceToken)) return true
-      if (hoverDests && hoverDests.has(c.destKey) && hoverTokens && hoverTokens.has(c.sourceToken)) return true
-      return false
-    }
-    if (cardFocus && ((c.sourceEl && cardFocus.contains(c.sourceEl)) || (c.destEl && cardFocus.contains(c.destEl)))) {
-      return true
-    }
-    return false
-  }
-
-  return (
-    <>
-      <svg
-        ref={svgRef}
-        className={`patch-cables${hasHover ? ' has-hover' : ''}`}
-        width={layout.width}
-        height={layout.height}
-        viewBox={`0 0 ${layout.width} ${layout.height}`}
-        aria-hidden="true"
-      >
-      {layout.cables.map((c, idx) => {
-        const amt = Math.abs(c.norm)
-        const focused = isFocused(c)
-        const baseOpacity = Math.min(1, 0.2 + 0.65 * amt)
-        const baseWidth = 1 + 1.35 * amt
-        const duration = (3.4 - 2.0 * amt).toFixed(2)
-        const glow = amt > 0.42 || focused
-        const d = cablePath(c, layout.height)
-        return (
-          <g
-            key={c.id}
-            data-cable-idx={idx}
-            className={`patch-cable patch-cable--${c.kind}${focused ? ' is-focused' : hasHover ? ' is-dimmed' : ''}${glow ? ' has-glow' : ''}`}
-            style={{
-              '--cable-color': c.color,
-              '--cable-opacity': String(baseOpacity.toFixed(3)),
-              '--cable-width': `${baseWidth.toFixed(2)}px`,
-              '--cable-dur': `${duration}s`,
-              '--node-delay': `${(idx % 7) * -0.35}s`,
-            } as React.CSSProperties}
-          >
-            <path className="patch-cable__line" d={d} />
-            <circle className="patch-cable__src" cx={c.x1} cy={c.y1} r={focused ? 3.8 : 2.8} />
-            <circle className="patch-cable__dst" cx={c.x2} cy={c.y2} r={focused ? 4.4 : 3.2} />
-          </g>
-        )
-      })}
-      </svg>
-    </>
-  )
+  return <canvas ref={canvasRef} className="patch-cables" aria-hidden="true" />
 }

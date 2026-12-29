@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ParamControl } from './controls/ParamControl'
 import { ModuleDisplay } from './ModuleDisplay'
-import { useEditor } from './store'
-import { startModDrag, startModDragDirect, startModPick, type DragSource } from './modDrag'
+import { useEditor, useGesture } from './store'
+import { startModDrag, startModDragDeferred, startModDragDirect, startModPick, type DragSource } from './modDrag'
 import { clearModHover, clearModHoverSource, getModHover, setModHoverSource, subscribeModHover } from './modHover'
 import { destinationKeysForSourceTokens, sourceTokensForDestination } from '../ui/modDestinations'
 import { getLiveDelta, getLiveSourceValue, liveParamValue, subscribeLiveMod } from './liveMod'
@@ -13,8 +13,35 @@ import { PARAM_BY_KEY, param, type Patch } from '../params/patch'
 import { isMaxJweb, onExpressivePrefs, sendExpressivePrefs } from '../midi/maxBridge'
 import { ALL_PATCHING_CATEGORIES, PatchCablesOverlay, type PatchingFilter } from './PatchCablesOverlay'
 import { WaveContextMenu } from './WavePicker'
-import { toUiRect } from './uiScale'
+import { getUiScale, toUiRect } from './uiScale'
 import { isMotionActive, useMotionState } from './motionPrefs'
+import { isShown, mutantSourceKey } from '../ui/visibility'
+import { ARP_TEMPO_MAX_BPM, ARP_TEMPO_MIN_BPM, dragArpTempo, formatArpTempoBpm, nudgeArpTempo, parseArpTempoInput } from '../ui/arpTempo'
+import {
+  VOICE_PITCH_BEND_MAX,
+  VOICE_PITCH_BEND_MIN,
+  VOICE_VIBRATO_MAX,
+  VOICE_VIBRATO_MIN,
+  dragPitchBend,
+  dragVibratoAmount,
+  formatPitchBend,
+  formatVibratoAmount,
+  nudgePitchBend,
+  nudgeVibratoAmount,
+  parsePitchBendInput,
+  parseVibratoAmountInput,
+} from '../ui/voiceHeader'
+import {
+  ARP_PHRASE_MAX,
+  ARP_PHRASE_MIN,
+  buildPhraseDiagramBars,
+  clampArpPhrase,
+  dragArpPhrase,
+  formatArpPhraseLabel,
+  nudgeArpPhrase,
+  parseArpPhraseInput,
+  stepArpPhrase,
+} from '../ui/arpPhrases'
 
 function usePatch(): Patch | null {
   useEditor((s) => s.sync?.revision)
@@ -32,12 +59,35 @@ function CardHead({
   moduleId?: string
   onDetail?: (id: string) => void
   right?: React.ReactNode
-  /** With ⌘ held, dragging this title starts a mod-source drag onto a target control. */
+  /** Dragging this title (plain, ⌘-drag, or Mod mode) starts a mod-source drag onto a target control. */
   dragSource?: DragSource
 }) {
+  const suppressClickRef = useRef(false)
+  const suppressTimerRef = useRef<number | null>(null)
+  useEffect(
+    () => () => {
+      if (suppressTimerRef.current !== null) window.clearTimeout(suppressTimerRef.current)
+    },
+    [],
+  )
+  const armSuppressClick = () => {
+    suppressClickRef.current = true
+    if (suppressTimerRef.current !== null) window.clearTimeout(suppressTimerRef.current)
+    suppressTimerRef.current = window.setTimeout(() => {
+      suppressClickRef.current = false
+      suppressTimerRef.current = null
+    }, 450)
+  }
+  const clearSuppressClick = () => {
+    suppressClickRef.current = false
+    if (suppressTimerRef.current !== null) {
+      window.clearTimeout(suppressTimerRef.current)
+      suppressTimerRef.current = null
+    }
+  }
   const dragHint = dragSource
-    ? `Open full ${title} editor · ⌘-drag (or Mod mode) onto a knob to modulate it` +
-      (dragSource.shifted ? ` · ⇧⌘-drag for ${dragSource.shifted.label}` : '')
+    ? `Click to open ${title} editor · Drag onto a knob to modulate (⌘-drag / Mod mode also work)` +
+      (dragSource.shifted ? ` · ⇧-drag for ${dragSource.shifted.label}` : '')
     : `Open full ${title} editor`
   const sourceTokens = dragSource
     ? [`${dragSource.kind}:${dragSource.id}`, ...(dragSource.shifted ? [`${dragSource.kind}:${dragSource.shifted.id}`] : [])].join(' ')
@@ -57,9 +107,23 @@ function CardHead({
             if (sourceTokens) clearModHoverSource(sourceTokens)
           }}
           onPointerDown={(e) => {
-            if (dragSource) startModDrag(e, dragSource)
+            if (!dragSource) return
+            clearSuppressClick()
+            if (startModDrag(e, dragSource)) {
+              armSuppressClick()
+              return
+            }
+            startModDragDeferred(e, dragSource, armSuppressClick)
           }}
-          onClick={() => onDetail(moduleId)}
+          onClick={(e) => {
+            if (suppressClickRef.current) {
+              clearSuppressClick()
+              e.preventDefault()
+              e.stopPropagation()
+              return
+            }
+            onDetail(moduleId)
+          }}
         >
           {title}
         </button>
@@ -81,6 +145,511 @@ function P({
   onContextMenu?: (e: React.MouseEvent) => void
 }) {
   return <ParamControl paramKey={k} label={label} onContextMenu={onContextMenu} />
+}
+
+/** Compact ARPEGGIATOR Latch toggle beside the Tempo field in the card header. */
+function ArpLatch() {
+  const on = useEditor((s) => (s.sync?.patch ? s.sync.patch.get('arplatch') !== 0 : null))
+  const set = useEditor((s) => s.set)
+  if (on === null) return null
+  return (
+    <button
+      type="button"
+      className={`arp-latch${on ? ' is-on' : ''}`}
+      aria-pressed={on}
+      title="Latch: hold Arp notes after release (pressing a new key after releasing all starts a new pattern)"
+      onClick={(e) => {
+        e.stopPropagation()
+        set('arplatch', on ? 0 : 1)
+      }}
+    >
+      Latch
+    </button>
+  )
+}
+
+/** Compact ARPEGGIATOR Tempo field in the card header: drag vertically to scrub, double-click to type. */
+function ArpTempo() {
+  const value = useEditor((s) => (s.sync?.patch ? s.sync.patch.get('arptempo') : null))
+  const set = useEditor((s) => s.set)
+  const { beginGesture, endGesture } = useGesture()
+  const drag = useRef<{ y: number; start: number } | null>(null)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const draftRef = useRef('')
+  const editingRef = useRef(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (!editing) return
+    inputRef.current?.focus()
+    inputRef.current?.select()
+  }, [editing])
+  if (value === null) return null
+  const startEdit = () => {
+    const text = formatArpTempoBpm(value)
+    draftRef.current = text
+    setDraft(text)
+    editingRef.current = true
+    setEditing(true)
+  }
+  const finishEdit = (save: boolean) => {
+    if (!editingRef.current) return
+    editingRef.current = false
+    const text = draftRef.current
+    setEditing(false)
+    if (!save) return
+    const raw = parseArpTempoInput(text)
+    if (raw !== null && raw !== value) set('arptempo', raw)
+  }
+  const endDrag = (e: React.PointerEvent<HTMLSpanElement>) => {
+    if (!drag.current) return
+    drag.current = null
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+    endGesture()
+  }
+  return (
+    <span
+      className={`arp-tempo${editing ? ' is-editing' : ''}`}
+      title="Drag vertically to adjust (Shift = fine) · Double-click to type (30.0–240.0 BPM)"
+      role={editing ? undefined : 'slider'}
+      tabIndex={editing ? undefined : 0}
+      aria-label="Arp Tempo"
+      aria-valuemin={ARP_TEMPO_MIN_BPM}
+      aria-valuemax={ARP_TEMPO_MAX_BPM}
+      aria-valuenow={value / 10}
+      aria-valuetext={`${formatArpTempoBpm(value)} BPM`}
+      onPointerDown={(e) => {
+        if (editing || e.button !== 0) return
+        e.stopPropagation()
+        e.currentTarget.setPointerCapture(e.pointerId)
+        beginGesture()
+        drag.current = { y: e.clientY, start: value }
+      }}
+      onPointerMove={(e) => {
+        const d = drag.current
+        if (!d) return
+        const px = (d.y - e.clientY) / (getUiScale() || 1)
+        set('arptempo', dragArpTempo(d.start, px, e.shiftKey))
+      }}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onDoubleClick={(e) => {
+        if (editing) return
+        e.preventDefault()
+        e.stopPropagation()
+        startEdit()
+      }}
+      onKeyDown={(e) => {
+        if (editing) return
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault()
+          e.stopPropagation()
+          set('arptempo', nudgeArpTempo(value, e.key === 'ArrowUp' ? 1 : -1, e.shiftKey))
+        } else if (e.key === 'Enter' || e.key === 'F2') {
+          e.preventDefault()
+          e.stopPropagation()
+          startEdit()
+        }
+      }}
+    >
+      {editing ? (
+        <input
+          ref={inputRef}
+          className="arp-tempo__input"
+          aria-label="Arp Tempo BPM"
+          value={draft}
+          onChange={(e) => {
+            draftRef.current = e.target.value
+            setDraft(e.target.value)
+          }}
+          onBlur={() => finishEdit(true)}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            e.stopPropagation()
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              finishEdit(true)
+            } else if (e.key === 'Escape') {
+              e.preventDefault()
+              finishEdit(false)
+            }
+          }}
+        />
+      ) : (
+        <span className="arp-tempo__value">{formatArpTempoBpm(value)}</span>
+      )}
+      <span className="arp-tempo__unit">BPM</span>
+    </span>
+  )
+}
+
+type VoicePillProps = {
+  paramKey: 'voicepitchbend' | 'voicevibratoamount'
+  pillClass: string
+  tag: string
+  unit: string
+  format: (raw: number) => string
+  parse: (text: string) => number | null
+  drag: (startRaw: number, deltaPx: number, fine: boolean) => number
+  nudge: (raw: number, direction: number, fine: boolean) => number
+  title: string
+  ariaLabel: string
+  ariaMin: number
+  ariaMax: number
+  ariaNow: (raw: number) => number
+  ariaText: (raw: number) => string
+}
+
+/** Compact VOICES header number pill: vertical drag to scrub, Shift = fine, double-click/Enter to type. */
+function VoicePill({
+  paramKey, pillClass, tag, unit, format, parse, drag, nudge, title, ariaLabel, ariaMin, ariaMax, ariaNow, ariaText,
+}: VoicePillProps) {
+  const value = useEditor((s) => (s.sync?.patch ? s.sync.patch.get(paramKey) : null))
+  const set = useEditor((s) => s.set)
+  const { beginGesture, endGesture } = useGesture()
+  const dragRef = useRef<{ y: number; start: number } | null>(null)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const draftRef = useRef('')
+  const editingRef = useRef(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (!editing) return
+    inputRef.current?.focus()
+    inputRef.current?.select()
+  }, [editing])
+  if (value === null) return null
+  const startEdit = () => {
+    const text = format(value)
+    draftRef.current = text
+    setDraft(text)
+    editingRef.current = true
+    setEditing(true)
+  }
+  const finishEdit = (save: boolean) => {
+    if (!editingRef.current) return
+    editingRef.current = false
+    const text = draftRef.current
+    setEditing(false)
+    if (!save) return
+    const next = parse(text)
+    if (next !== null && next !== value) set(paramKey, next)
+  }
+  const endDrag = (e: React.PointerEvent<HTMLSpanElement>) => {
+    if (!dragRef.current) return
+    dragRef.current = null
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+    endGesture()
+  }
+  return (
+    <span
+      className={`voice-pill ${pillClass}${editing ? ' is-editing' : ''}`}
+      title={title}
+      role={editing ? undefined : 'slider'}
+      tabIndex={editing ? undefined : 0}
+      aria-label={ariaLabel}
+      aria-valuemin={ariaMin}
+      aria-valuemax={ariaMax}
+      aria-valuenow={ariaNow(value)}
+      aria-valuetext={ariaText(value)}
+      onPointerDown={(e) => {
+        if (editing || e.button !== 0) return
+        e.stopPropagation()
+        e.currentTarget.setPointerCapture(e.pointerId)
+        beginGesture()
+        dragRef.current = { y: e.clientY, start: value }
+      }}
+      onPointerMove={(e) => {
+        const d = dragRef.current
+        if (!d) return
+        const px = (d.y - e.clientY) / (getUiScale() || 1)
+        const next = drag(d.start, px, e.shiftKey)
+        if (next !== value) set(paramKey, next)
+      }}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onDoubleClick={(e) => {
+        if (editing) return
+        e.preventDefault()
+        e.stopPropagation()
+        startEdit()
+      }}
+      onKeyDown={(e) => {
+        if (editing) return
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault()
+          e.stopPropagation()
+          const next = nudge(value, e.key === 'ArrowUp' ? 1 : -1, e.shiftKey)
+          if (next !== value) set(paramKey, next)
+        } else if (e.key === 'Enter' || e.key === 'F2') {
+          e.preventDefault()
+          e.stopPropagation()
+          startEdit()
+        }
+      }}
+    >
+      <span className="voice-pill__tag">{tag}</span>
+      {editing ? (
+        <input
+          ref={inputRef}
+          className="voice-pill__input"
+          aria-label={`${ariaLabel} value`}
+          value={draft}
+          onChange={(e) => {
+            draftRef.current = e.target.value
+            setDraft(e.target.value)
+          }}
+          onBlur={() => finishEdit(true)}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            e.stopPropagation()
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              finishEdit(true)
+            } else if (e.key === 'Escape') {
+              e.preventDefault()
+              finishEdit(false)
+            }
+          }}
+        />
+      ) : (
+        <span className="voice-pill__value">{format(value)}</span>
+      )}
+      <span className="voice-pill__unit">{unit}</span>
+    </span>
+  )
+}
+
+function VoicePitchBend() {
+  return (
+    <VoicePill
+      paramKey="voicepitchbend"
+      pillClass="voice-pill--pb"
+      tag="PB"
+      unit="st"
+      format={formatPitchBend}
+      parse={parsePitchBendInput}
+      drag={dragPitchBend}
+      nudge={nudgePitchBend}
+      title="Pitch Bend Range: drag vertically to adjust (Shift = fine) · Double-click to type (0–24 st)"
+      ariaLabel="Pitch Bend Range"
+      ariaMin={VOICE_PITCH_BEND_MIN}
+      ariaMax={VOICE_PITCH_BEND_MAX}
+      ariaNow={(raw) => raw}
+      ariaText={(raw) => `${formatPitchBend(raw)} st`}
+    />
+  )
+}
+
+function VoiceVibratoAmount() {
+  return (
+    <VoicePill
+      paramKey="voicevibratoamount"
+      pillClass="voice-pill--vib"
+      tag="Vib"
+      unit="st"
+      format={formatVibratoAmount}
+      parse={parseVibratoAmountInput}
+      drag={dragVibratoAmount}
+      nudge={nudgeVibratoAmount}
+      title="Vibrato Amount: drag vertically to adjust (Shift = fine) · Double-click to type (0.0–12.0 st)"
+      ariaLabel="Vibrato Amount"
+      ariaMin={VOICE_VIBRATO_MIN / 10}
+      ariaMax={VOICE_VIBRATO_MAX / 10}
+      ariaNow={(raw) => raw / 10}
+      ariaText={(raw) => `${formatVibratoAmount(raw)} st`}
+    />
+  )
+}
+
+/** Compact ARPEGGIATOR Phrase selector in .arp-row--top: always occupies space, dimmed outside Phrase mode. */
+function ArpPhrasePicker({ patch }: { patch: Patch }) {
+  const set = useEditor((s) => s.set)
+  const { beginGesture, endGesture } = useGesture()
+  const value = clampArpPhrase(patch.get('arpphrase'))
+  const arpOff = patch.get('arpenable') === 0
+  const isPhrase = Math.round(patch.get('arpmode')) === 7
+  const active = !arpOff && isPhrase
+  const dimTitle = arpOff
+    ? 'Arpeggiator is off — turn it on to use this setting'
+    : !isPhrase
+      ? 'Phrase selector is only active in Phrase mode'
+      : undefined
+
+  const drag = useRef<{ y: number; start: number } | null>(null)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const draftRef = useRef('')
+  const editingRef = useRef(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!editing) return
+    inputRef.current?.focus()
+    inputRef.current?.select()
+  }, [editing])
+
+  useEffect(() => {
+    if (!active && editingRef.current) {
+      editingRef.current = false
+      setEditing(false)
+    }
+  }, [active])
+
+  const startEdit = () => {
+    if (!active) return
+    const text = String(value)
+    draftRef.current = text
+    setDraft(text)
+    editingRef.current = true
+    setEditing(true)
+  }
+
+  const finishEdit = (save: boolean) => {
+    if (!editingRef.current) return
+    editingRef.current = false
+    const text = draftRef.current
+    setEditing(false)
+    if (!save || !active) return
+    const next = parseArpPhraseInput(text)
+    if (next !== null && next !== value) {
+      beginGesture()
+      set('arpphrase', next)
+      endGesture()
+    }
+  }
+
+  const step = (delta: number) => {
+    if (!active) return
+    const next = stepArpPhrase(value, delta)
+    if (next === value) return
+    beginGesture()
+    set('arpphrase', next)
+    endGesture()
+  }
+
+  const endDrag = (e: React.PointerEvent<HTMLSpanElement>) => {
+    if (!drag.current) return
+    drag.current = null
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+    endGesture()
+  }
+
+  const label = formatArpPhraseLabel(value)
+
+  return (
+    <div className={`arp-phrase-wrap dash-dim${!active ? ' is-dim' : ''}`} title={dimTitle}>
+      <div className={`arp-phrase${editing ? ' is-editing' : ''}${!active ? ' is-disabled' : ''}`}>
+        <button
+          type="button"
+          className="arp-phrase__btn"
+          aria-label="Previous Phrase"
+          disabled={!active || value <= ARP_PHRASE_MIN}
+          title={active ? 'Previous phrase (1–64)' : undefined}
+          onClick={(e) => {
+            e.stopPropagation()
+            step(-1)
+          }}
+        >
+          ◀
+        </button>
+        <span
+          className="arp-phrase__value notranslate"
+          translate="no"
+          title={active ? 'Drag vertically to scrub (Shift = fine) · Double-click to type (1–64)' : undefined}
+          role={editing ? undefined : 'slider'}
+          tabIndex={editing || !active ? -1 : 0}
+          aria-label="Arp Phrase"
+          aria-valuemin={ARP_PHRASE_MIN}
+          aria-valuemax={ARP_PHRASE_MAX}
+          aria-valuenow={value}
+          aria-valuetext={label}
+          aria-disabled={!active}
+          onPointerDown={(e) => {
+            if (!active || editing || e.button !== 0) return
+            e.stopPropagation()
+            e.currentTarget.setPointerCapture(e.pointerId)
+            beginGesture()
+            drag.current = { y: e.clientY, start: value }
+          }}
+          onPointerMove={(e) => {
+            const d = drag.current
+            if (!d) return
+            const px = (d.y - e.clientY) / (getUiScale() || 1)
+            const next = dragArpPhrase(d.start, px, e.shiftKey)
+            if (next !== value) set('arpphrase', next)
+          }}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onDoubleClick={(e) => {
+            if (!active || editing) return
+            e.preventDefault()
+            e.stopPropagation()
+            startEdit()
+          }}
+          onKeyDown={(e) => {
+            if (!active || editing) return
+            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+              e.preventDefault()
+              e.stopPropagation()
+              const next = nudgeArpPhrase(value, e.key === 'ArrowUp' ? 1 : -1, e.shiftKey)
+              if (next !== value) set('arpphrase', next)
+            } else if (e.key === 'Enter' || e.key === 'F2') {
+              e.preventDefault()
+              e.stopPropagation()
+              startEdit()
+            }
+          }}
+        >
+          {editing ? (
+            <input
+              ref={inputRef}
+              className="arp-phrase__input"
+              aria-label="Arp Phrase Number"
+              value={draft}
+              onChange={(e) => {
+                draftRef.current = e.target.value
+                setDraft(e.target.value)
+              }}
+              onBlur={() => finishEdit(true)}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                e.stopPropagation()
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  finishEdit(true)
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  finishEdit(false)
+                }
+              }}
+            />
+          ) : (
+            label
+          )}
+        </span>
+        <button
+          type="button"
+          className="arp-phrase__btn"
+          aria-label="Next Phrase"
+          disabled={!active || value >= ARP_PHRASE_MAX}
+          title={active ? 'Next phrase (1–64)' : undefined}
+          onClick={(e) => {
+            e.stopPropagation()
+            step(1)
+          }}
+        >
+          ▶
+        </button>
+      </div>
+    </div>
+  )
 }
 
 function OscRow({
@@ -139,7 +708,18 @@ function OscRow({
 
 function MutantCard({ n, patch, onDetail }: { n: number; patch: Patch; onDetail: (id: string) => void }) {
   const mode = patch.get(`mutant${n}mode`)
-  const srcKey = mode === 0 ? `mutant${n}sourcefmlin` : mode === 1 ? `mutant${n}sourceoscsync` : null
+  const srcKey = mutantSourceKey(n, mode)
+  const showRatio = isShown(`mutant${n}ratio`, patch)
+  const showFeedback = isShown(`mutant${n}feedback`, patch)
+  const modeLabel = formatValue(param(`mutant${n}mode`), mode)
+  // Always keep the same 2×2 knob layout (Ratio / Fdbk / Depth / Mix): controls unused by
+  // the current mode/source stay in place but are dimmed instead of hidden.
+  const ratioDimTitle = showRatio
+    ? undefined
+    : mode === 0
+      ? 'Ratio only applies when FM-Lin Source is Sine or Triangle'
+      : `Ratio is not used in ${modeLabel} mode`
+  const feedbackDimTitle = showFeedback ? undefined : `Feedback is not used in ${modeLabel} mode`
   return (
     <div className="dash-card dash-mut-card">
       <CardHead title={`MUT ${n}`} moduleId={`mutant${n}`} onDetail={onDetail} />
@@ -147,8 +727,20 @@ function MutantCard({ n, patch, onDetail }: { n: number; patch: Patch; onDetail:
         <P k={`mutant${n}mode`} label="Mode" />
         {srcKey && <P k={srcKey} label="Src" />}
         <div className="dash-pair">
-          <P k={`mutant${n}ratio`} label="Ratio" />
-          <P k={`mutant${n}feedback`} label="Fdbk" />
+          {showRatio ? (
+            <P k={`mutant${n}ratio`} label="Ratio" />
+          ) : (
+            <div className="dash-dim is-dim" title={ratioDimTitle}>
+              <P k={`mutant${n}ratio`} label="Ratio" />
+            </div>
+          )}
+          {showFeedback ? (
+            <P k={`mutant${n}feedback`} label="Fdbk" />
+          ) : (
+            <div className="dash-dim is-dim" title={feedbackDimTitle}>
+              <P k={`mutant${n}feedback`} label="Fdbk" />
+            </div>
+          )}
         </div>
         <div className="dash-pair">
           <P k={`mutant${n}depth`} label="Depth" />
@@ -187,7 +779,7 @@ function FxCard({ side, patch, onDetail }: { side: 'pre' | 'post'; patch: Patch;
         ) : (
           [1, 2, 3, 4, 5].map((i) => <P key={i} k={`${p}${type}param${i}`} />)
         )}
-        <P k={`${p}wet`} label="Mix" />
+        {type > 0 && <P k={`${p}wet`} label="Mix" />}
       </div>
     </div>
   )
@@ -961,40 +1553,75 @@ function ArpDiagram({ patch }: { patch: Patch }) {
     const k = i % period
     return k < n ? k : period - k
   }
-  const spacing = (x1 - x0) / steps
-  const swingOffset = ((swing - 50) / 25) * spacing * 0.18
-  const barW = Math.max(1.4, spacing * (0.32 + 0.45 * gate) - 0.8)
   const sub = 1 + Math.min(3, Math.round((ratchet / 127) * 3))
   const bars: JSX.Element[] = []
-  for (let i = 0; i < steps; i++) {
-    const idx = noteIndexAt(i)
-    const indices = Array.isArray(idx) ? idx : [idx]
-    const stepOpacity = chance >= 1 || rand(i, 3) <= chance ? 0.92 : 0.24
-    const bx = x0 + i * spacing + (i % 2 === 1 ? swingOffset : 0) + 0.3
-    const availW = Math.max(1, Math.min(barW, x1 - bx))
-    for (const ni of indices) {
-      const pitch = notes[Math.max(0, Math.min(n - 1, ni))] ?? 0
-      const y = yBot - (pitch / maxPitch) * (yBot - yTop)
-      const subW = Math.max(0.45, (availW - (sub - 1) * 0.45) / sub)
-      for (let r = 0; r < sub; r++) {
+  if (mode === 7) {
+    const phraseBars = buildPhraseDiagramBars({
+      phrase: patch.get('arpphrase'),
+      arplength: patch.get('arplength'),
+      arpstepoffset: patch.get('arpstepoffset'),
+      arpgate: patch.get('arpgate'),
+      chance: patch.get('arpchance'),
+      x0,
+      x1,
+      yTop,
+      yBot,
+    })
+    for (let bi = 0; bi < phraseBars.length; bi++) {
+      const b = phraseBars[bi]
+      const canSub = sub > 1 && b.width >= sub * 0.9
+      const subCount = canSub ? sub : 1
+      const subGap = 0.35
+      const subW = subCount > 1 ? Math.max(0.45, (b.width - (subCount - 1) * subGap) / subCount) : b.width
+      for (let r = 0; r < subCount; r++) {
         bars.push(
           <rect
-            key={`${i}-${ni}-${r}`}
-            x={bx + r * (subW + 0.45)}
-            y={y - (indices.length > 4 ? 0.6 : 0.9)}
+            key={`p-${bi}-${r}`}
+            x={b.x + r * (subW + subGap)}
+            y={b.y}
             width={subW}
-            height={indices.length > 4 ? 1.2 : 1.8}
-            rx="0.6"
+            height={b.height}
+            rx="0.55"
             className="arp-diagram__bar"
-            opacity={stepOpacity * (mode === 6 ? 0.8 : 1)}
+            opacity={b.opacity}
           />,
         )
+      }
+    }
+  } else {
+    const spacing = (x1 - x0) / steps
+    const swingOffset = ((swing - 50) / 25) * spacing * 0.18
+    const barW = Math.max(1.4, spacing * (0.32 + 0.45 * gate) - 0.8)
+    for (let i = 0; i < steps; i++) {
+      const idx = noteIndexAt(i)
+      const indices = Array.isArray(idx) ? idx : [idx]
+      const stepOpacity = chance >= 1 || rand(i, 3) <= chance ? 0.92 : 0.24
+      const bx = x0 + i * spacing + (i % 2 === 1 ? swingOffset : 0) + 0.3
+      const availW = Math.max(1, Math.min(barW, x1 - bx))
+      for (const ni of indices) {
+        const pitch = notes[Math.max(0, Math.min(n - 1, ni))] ?? 0
+        const y = yBot - (pitch / maxPitch) * (yBot - yTop)
+        const subW = Math.max(0.45, (availW - (sub - 1) * 0.45) / sub)
+        for (let r = 0; r < sub; r++) {
+          bars.push(
+            <rect
+              key={`${i}-${ni}-${r}`}
+              x={bx + r * (subW + 0.45)}
+              y={y - (indices.length > 4 ? 0.6 : 0.9)}
+              width={subW}
+              height={indices.length > 4 ? 1.2 : 1.8}
+              rx="0.6"
+              className="arp-diagram__bar"
+              opacity={stepOpacity * (mode === 6 ? 0.8 : 1)}
+            />,
+          )
+        }
       }
     }
   }
   return (
     <svg
-      className={`arp-diagram${enabled ? '' : ' is-off'}`}
+      className="arp-diagram"
       viewBox={`0 0 ${W} ${H}`}
       preserveAspectRatio="none"
       aria-label="Arpeggiator pattern preview"
@@ -1034,6 +1661,7 @@ export function Dashboard({
   const rootRef = useRef<HTMLDivElement>(null)
   const hover = useSyncExternalStore(subscribeModHover, getModHover)
   const set = useEditor((s) => s.set)
+  const arpOff = patch ? patch.get('arpenable') === 0 : false
   const [waveMenu, setWaveMenu] = useState<{ key: string; rect: { left: number; top: number; bottom: number } } | null>(null)
   const openWaveContext = (e: React.MouseEvent, key: string) => {
     e.preventDefault()
@@ -1291,19 +1919,26 @@ export function Dashboard({
       {/* BOTTOM FULL-WIDTH BAR: ARP | MACROS 1-8 | VOICES | EXPRESSIVE SOURCES | OSCILLOSCOPE */}
       <div className="dash-bottom">
         <div className="dash-card dash-arp-card">
-          <CardHead title="ARPEGGIATOR" moduleId="arp" onDetail={onDetail} />
+          <CardHead title="ARPEGGIATOR" moduleId="arp" onDetail={onDetail} right={<div className="arp-head-right"><ArpLatch /><ArpTempo /></div>} />
           <div className="arp-content">
             <div className="arp-row--top">
-              <div className="fx-select-row fx-select-row--three arp-selects">
-                <P k="arpenable" label="" />
-                <P k="arpdivision" label="" />
-                <P k="arpmode" label="" />
+              <div className="arp-left-stack">
+                <div className="fx-select-row fx-select-row--three arp-selects">
+                  <P k="arpenable" label="" />
+                  <div className={`dash-dim${arpOff ? ' is-dim' : ''}`} title={arpOff ? 'Arpeggiator is off — turn it on to use this setting' : undefined}>
+                    <P k="arpdivision" label="" />
+                  </div>
+                  <div className={`dash-dim${arpOff ? ' is-dim' : ''}`} title={arpOff ? 'Arpeggiator is off — turn it on to use this setting' : undefined}>
+                    <P k="arpmode" label="" />
+                  </div>
+                </div>
+                <ArpPhrasePicker patch={patch} />
               </div>
-              <div className="arp-diagram-wrap">
+              <div className={`arp-diagram-wrap dash-dim${arpOff ? ' is-dim' : ''}`}>
                 <ArpDiagram patch={patch} />
               </div>
             </div>
-            <div className="fx-knob-grid arp-knobs">
+            <div className={`fx-knob-grid arp-knobs dash-dim${arpOff ? ' is-dim' : ''}`}>
               <P k="arpoctave" label="Oct" />
               <P k="arpgate" label="Gate" />
               <P k="arpratchet" label="Ratch" />
@@ -1334,16 +1969,52 @@ export function Dashboard({
         </div>
 
         <div className="dash-card dash-voice-card">
-          <CardHead title="VOICES" moduleId="voice" onDetail={onDetail} />
+          <CardHead title="VOICES" moduleId="voice" onDetail={onDetail} right={<div className="voice-head-right"><VoicePitchBend /><VoiceVibratoAmount /></div>} />
           <div className="dash-grid4x2">
             <P k="voicepolyphony" label="Poly" />
-            <P k="voicedensity" label="Dens" />
-            <P k="voicedetune" label="Det" />
-            <P k="voicestereomode" label="StMd" />
-            <P k="voicestereowidth" label="Width" />
-            <P k="voiceanalogfeel" label="Anlg" />
-            <P k="voiceglide" label="Glide" />
-            <P k="voiceglidetime" label="GTime" />
+            {(() => {
+              const polyMode = patch ? patch.get('voicepolyphony') : 0
+              const unison = polyMode >= 4
+              const mono = polyMode >= 1 && polyMode < 4
+              const stereoModeActive = polyMode === 0
+              const glideTimeActive = (patch ? patch.get('voiceglide') : 0) !== 0
+              return (
+                <>
+                  <div
+                    className={`dash-dim${unison ? '' : ' is-dim'}`}
+                    title={unison ? undefined : 'Density applies in Unison voice modes only'}
+                  >
+                    <P k="voicedensity" label="Dens" />
+                  </div>
+                  <div
+                    className={`dash-dim${unison ? '' : ' is-dim'}`}
+                    title={unison ? undefined : 'Detune applies in Unison voice modes only'}
+                  >
+                    <P k="voicedetune" label="Det" />
+                  </div>
+                  <div
+                    className={`dash-dim${stereoModeActive ? '' : ' is-dim'}`}
+                    title={stereoModeActive ? undefined : 'Stereo Mode applies in Polyphonic voice mode only'}
+                  >
+                    <P k="voicestereomode" label="StMd" />
+                  </div>
+                  <div
+                    className={`dash-dim${mono ? ' is-dim' : ''}`}
+                    title={mono ? 'Stereo Width has no effect in Mono voice modes' : undefined}
+                  >
+                    <P k="voicestereowidth" label="Width" />
+                  </div>
+                  <P k="voiceanalogfeel" label="Anlg" />
+                  <P k="voiceglide" label="Glide" />
+                  <div
+                    className={`dash-dim${glideTimeActive ? '' : ' is-dim'}`}
+                    title={glideTimeActive ? undefined : 'Glide Time applies when Glide is on'}
+                  >
+                    <P k="voiceglidetime" label="GTime" />
+                  </div>
+                </>
+              )
+            })()}
           </div>
         </div>
 

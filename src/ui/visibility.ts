@@ -46,5 +46,10 @@ export function isShown(key: string, patch: Patch): boolean {
   return true
 }
 
+/** The Mutant Source param key for a given Mutant mode, matching Detail's mode-dependent slot. */
+export function mutantSourceKey(n: number, mode: number): string | null {
+  return mode === FM_LIN ? `mutant${n}sourcefmlin` : mode === OSC_SYNC ? `mutant${n}sourceoscsync` : null
+}
+
 /** For tests: a rule whose pattern matches no key would silently do nothing. */
 export const RULE_PATTERNS: RegExp[] = RULES.map(([re]) => re)

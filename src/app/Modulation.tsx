@@ -1,10 +1,11 @@
 // Which params are modulated, shown on their controls, and a context menu to add modulation.
-import { useEffect, useMemo, useRef, type PointerEventHandler } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore, type PointerEventHandler } from 'react'
 import { centerValue, formatValue } from '../params/display'
 import { param, type Patch } from '../params/patch'
 import { MACROS, MACRO_SLOTS, destinationOf, freeMacroSlot, freeRoute, modulationDepthKey, modulations, type Modulation } from '../ui/modDestinations'
 import { useEditor, useGesture } from './store'
 import { getUiScale, uiViewport } from './uiScale'
+import { getTutorModFocus, subscribeTutorModFocus } from './tutorModFocus'
 
 /** Built-in (non-matrix, non-macro) modulation depth params per destination key. */
 export const BUILTIN_MOD_SOURCES: Record<string, { key: string; label: string }[]> = {
@@ -152,6 +153,8 @@ function DraggableDepthRow({
   const { beginGesture, endGesture } = useGesture()
   const livePatch = useEditor((s) => s.sync?.patch)
   useEditor((s) => s.sync?.revision)
+  const tutorFocus = useSyncExternalStore(subscribeTutorModFocus, getTutorModFocus)
+  const tutorHit = tutorFocus?.depthKey === depthKey
   const liveDef = param(depthKey)
   const liveValue = livePatch ? livePatch.get(depthKey) : liveDef.min
   const liveCenter = centerValue(liveDef) ?? (liveDef.min + liveDef.max) / 2
@@ -185,7 +188,7 @@ function DraggableDepthRow({
     <div className="mod-tip__rowwrap">
       <button
         type="button"
-        className="mod-tip__row"
+        className={`mod-tip__row${tutorHit ? ' is-tutor-focus is-tutor-turning' : ''}`}
         aria-label={ariaLabel}
         title="Drag up/down to change depth (Shift = fine) · Click to jump"
         onPointerDown={(e) => {

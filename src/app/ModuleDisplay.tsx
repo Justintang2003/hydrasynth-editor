@@ -79,6 +79,10 @@ export interface LfoCursorLive {
   elapsed: number
   delay: number
   rawCycles: number
+  /** Integrated 0..1 phase for One-Shot cursors (falls back to elapsed/period when omitted). */
+  phase?: number
+  /** True once a One-Shot finished its cycle and holds phase 0. */
+  oneShotDone?: boolean
 }
 
 /**
@@ -90,7 +94,19 @@ export interface LfoCursorLive {
  */
 export function lfoCursorX(shape: LfoShape, live: LfoCursorLive): number {
   if (live.oneShot) {
-    return Math.max(0, Math.min(1, live.elapsed / Math.max(0.001, shape.window)))
+    // One-Shot: walk the Delay band, then map the incrementally integrated phase onto the
+    // drawn single-cycle span [delay/window .. (delay+period)/window]. After the cycle the
+    // picture holds phase 0 from endT/window onward (see lfoShape), so park the dot at the
+    // start of that held tail to stay on the drawn curve.
+    if (live.delay > 0 && shape.delayX > 0.004 && live.elapsed < live.delay) {
+      if (!live.running) return 0
+      return Math.max(0, Math.min(shape.delayX, (live.elapsed / live.delay) * shape.delayX))
+    }
+    const cycleSpan = shape.period > 1e-9 ? shape.period / Math.max(1e-9, shape.window) : 0
+    const endX = Math.max(0, Math.min(1, shape.delayX + cycleSpan))
+    if (live.oneShotDone) return endX
+    const phase = live.phase ?? Math.max(0, Math.min(1, (live.elapsed - live.delay) / Math.max(1e-9, shape.period)))
+    return shape.delayX + Math.max(0, Math.min(1, phase)) * cycleSpan
   }
   const span = Math.max(0, 1 - shape.delayX)
   if (live.delay > 0 && shape.delayX > 0.004) {
@@ -322,12 +338,16 @@ function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
   const delayKey = `${p}delaysync${sync ? 'on' : 'off'}`
   const fadeKey = `${p}fadeinsync${sync ? 'on' : 'off'}`
   const curveKeys = [rateKey, delayKey, fadeKey, `${p}level`, `${p}phase`, `${p}wave`, `${p}smooth`, `${p}steps`, `${p}quantize`]
-  const liveKeys = curveKeys.filter((k) => (mods.get(k)?.length ?? 0) > 0)
+  // Rate modulation moves the playhead (integrated live rate) and the Rate knob's live ring,
+  // but must NOT rebuild the static waveform geometry (shape.cycles/window stay fixed).
+  const liveKeys = curveKeys.filter((k) => k !== rateKey && (mods.get(k)?.length ?? 0) > 0)
   // Always subscribe while mounted so the real-time LFO playhead cursor stays animated.
   useSyncExternalStore(subscribeLiveMod, () => {
     const st = getLfoLiveState(lfo - 1)
     const pos = st.oneShot
-      ? Math.round((st.elapsed / Math.max(0.001, st.window)) * 1000)
+      ? `${Math.round(Math.max(0, Math.min(1, st.phase)) * 1000)}:${Math.round(
+          (st.elapsed / Math.max(0.001, st.window)) * 1000,
+        )}:${st.oneShotDone ? 1 : 0}`
       : Math.round(st.rawCycles * 1000)
     const delayTick = st.delay > 0 && st.elapsed < st.delay ? Math.round((st.elapsed / st.delay) * 100) : 100
     const base = `${getDrawBpm()}:${pos}:${delayTick}:${st.running ? 1 : 0}`
@@ -335,6 +355,9 @@ function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
   })
   const lfoLive = getLfoLiveState(lfo - 1)
   const valueOf = (key: string) => (liveOn ? liveParamValue(key, patch.get(key)) : patch.get(key))
+  // Static picture geometry always uses the base Rate; live Rate modulation only moves the
+  // integrated playhead, preventing the waveform window from squeezing/stretching every tick.
+  const shapeValueOf = (key: string) => (key === rateKey ? patch.get(key) : valueOf(key))
   const drawBpm = getDrawBpm()
   // Cache key covers every parameter that affects the static LFO waveform geometry.
   // Moving the live playhead cursor NEVER rebuilds lfoShape() or the SVG <path> strings.
@@ -344,7 +367,7 @@ function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
     h,
     drawBpm,
     sync ? 1 : 0,
-    Math.round(valueOf(rateKey) * 100),
+    Math.round(patch.get(rateKey) * 100),
     Math.round(valueOf(delayKey) * 100),
     Math.round(valueOf(fadeKey) * 100),
     Math.round(valueOf(`${p}level`) * 100),
@@ -360,7 +383,7 @@ function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
   const lx = (x: number) => pad + x * (w - 2 * pad)
   const ly = (y: number) => h - pad - y * (h - 2 * pad)
   const { shape, d, area } = useMemo(() => {
-    const s = lfoShape(patch, lfo, valueOf)
+    const s = lfoShape(patch, lfo, shapeValueOf)
     const pathD = s.points.map((pt, i) => `${i ? 'L' : 'M'}${lx(pt.x).toFixed(2)},${ly(pt.y).toFixed(2)}`).join(' ')
     const pathArea = `${pathD} L${lx(1).toFixed(2)},${(h - pad).toFixed(2)} L${lx(0).toFixed(2)},${(h - pad).toFixed(2)} Z`
     return { shape: s, d: pathD, area: pathArea }

@@ -4,7 +4,15 @@ import { param } from '../params/patch'
 import { useEditor, useGesture } from './store'
 import { ParamControl } from './controls/ParamControl'
 import { CategoryPicker } from './CategoryPicker'
-import { ModulationTooltip, isDepthDragActive, modulationLabel, snapToCenter, useModulations } from './Modulation'
+import { BUILTIN_MOD_SOURCES, ModulationTooltip, isDepthDragActive, modulationLabel, snapToCenter, useModulations } from './Modulation'
+import {
+  buildHardwiredRoutes,
+  formatHardwiredShort,
+  hardwiredNorm,
+  hardwiredRouteTitle,
+  hardwiredSourceLabel,
+  type HardwiredRoute,
+} from './modMatrixHardwired'
 import { getLiveDelta, subscribeLiveMod } from './liveMod'
 import { getUiScale, toUiPoint, toUiRect, uiViewport } from './uiScale'
 import { DESTINATION_KEYS } from '../ui/modDestinations'
@@ -31,10 +39,22 @@ type TraceRole = 'self' | 'upstream' | 'downstream' | null
 const SLOT_COUNT = 32
 const CENTER_DEPTH = 512
 const PIN_KEY = 'hydrasynth-editor.modmatrix.pinned'
+const HARDWIRED_VISIBLE_KEY = 'hydrasynth-editor.modmatrix.showHardwired'
+const HARDWIRED_ROUTES = buildHardwiredRoutes(BUILTIN_MOD_SOURCES)
 const noopSubscribe = () => () => {}
 const zeroSnapshot = () => 0
 
 /** Pinned placeholder rows/columns: a per-browser view preference, never patch data. */
+function loadShowHardwired(): boolean {
+  try {
+    const raw = localStorage.getItem(HARDWIRED_VISIBLE_KEY)
+    if (raw === '0' || raw === 'false') return false
+  } catch {
+    // view preference only
+  }
+  return true
+}
+
 function loadPinned(): { sources: number[]; targets: number[] } {
   try {
     const raw = JSON.parse(localStorage.getItem(PIN_KEY) ?? 'null') as { sources?: unknown; targets?: unknown } | null
@@ -53,7 +73,7 @@ function loadPinned(): { sources: number[]; targets: number[] } {
   }
 }
 
-/** Active-derived ids first (in route order), then pinned placeholders not yet active. */
+/** Active-derived ids first (in route order), then extra (hardwired) / pinned ids not yet present. */
 function mergeIds(activeIds: number[], pinned: number[]): number[] {
   const out = [...activeIds]
   for (const id of pinned) if (id > 0 && !out.includes(id)) out.push(id)
@@ -137,6 +157,77 @@ function sourceAccentClass(label: string): string {
   return 'wt-col--misc'
 }
 
+function HardwiredCell({
+  route,
+  value,
+  dimmed,
+}: {
+  route: HardwiredRoute
+  value: number
+  dimmed: boolean
+}) {
+  const set = useEditor((s) => s.set)
+  const { beginGesture, endGesture } = useGesture()
+  const dragRef = useRef<{ startY: number; startVal: number } | null>(null)
+  const norm = hardwiredNorm(route, value)
+  const pct = Math.min(100, Math.abs(norm) * 100)
+  const isPos = norm >= 0
+  const isZero = value === route.center
+  const short = formatHardwiredShort(route, value)
+  const title = `${hardwiredRouteTitle(route, value)} · drag vertically to edit (Shift = fine), double-click = 0`
+
+  return (
+    <div
+      className={`wt-cell wt-cell--active wt-cell--hardwired ${isPos ? 'is-pos' : 'is-neg'} ${isZero ? 'is-zero' : ''} ${dimmed ? 'wt-cell--hw-dim' : ''}`}
+      tabIndex={0}
+      aria-label={`Hardwired ${route.sourceLabel} to ${route.targetLabel}: ${short}`}
+      title={title}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return
+        e.stopPropagation()
+        e.currentTarget.setPointerCapture(e.pointerId)
+        beginGesture()
+        dragRef.current = { startY: e.clientY, startVal: value }
+      }}
+      onPointerMove={(e) => {
+        if (!dragRef.current) return
+        const sens = e.shiftKey ? 1.2 : 5.0
+        const px = (dragRef.current.startY - e.clientY) / getUiScale()
+        const next = e.shiftKey
+          ? Math.round(dragRef.current.startVal + px * sens)
+          : snapToCenter(dragRef.current.startVal, px, sens, route.center)
+        set(route.key, Math.max(route.min, Math.min(route.max, next)))
+      }}
+      onPointerUp={() => {
+        if (!dragRef.current) return
+        dragRef.current = null
+        endGesture()
+      }}
+      onPointerCancel={() => {
+        if (!dragRef.current) return
+        dragRef.current = null
+        endGesture()
+      }}
+      onDoubleClick={(e) => {
+        e.stopPropagation()
+        set(route.key, route.center)
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <div
+        className="wt-cell__bar wt-cell__bar--hw"
+        style={{
+          width: `${pct * 0.5}%`,
+          left: isPos ? '50%' : `${50 - pct * 0.5}%`,
+        }}
+      />
+      <span className="wt-cell__val wt-cell__val--hw">{short}</span>
+      <span className="wt-cell__hw-mark">HW</span>
+      {route.velEnv && <span className="wt-cell__hw-tag">Vel→Env</span>}
+    </div>
+  )
+}
+
 function MatrixCell({
   slot,
   targetIdx,
@@ -145,6 +236,8 @@ function MatrixCell({
   muted,
   traceRole,
   dimmed,
+  hardwired,
+  hardwiredValue,
   onHoverSlot,
   onCreate,
   onChangeDepth,
@@ -158,6 +251,8 @@ function MatrixCell({
   muted: boolean
   traceRole: TraceRole
   dimmed: boolean
+  hardwired?: HardwiredRoute
+  hardwiredValue?: number
   onHoverSlot: (slot: number | null) => void
   onCreate: (target: number, source: number) => void
   onChangeDepth: (slot: number, depth: number) => void
@@ -167,6 +262,7 @@ function MatrixCell({
   const depthDef = useMemo(() => param(`modmatrix${slot ?? 1}depth`), [slot])
   const { beginGesture, endGesture } = useGesture()
   const dragRef = useRef<{ startY: number; startVal: number; slot: number } | null>(null)
+  const hwDrag = useRef<{ startY: number; startVal: number; key: string } | null>(null)
   const modDrag = useRef<{ y: number; start: number; key: string; max: number } | null>(null)
   const cellRef = useRef<HTMLDivElement>(null)
   const closeTimer = useRef<number | null>(null)
@@ -334,12 +430,20 @@ function MatrixCell({
           : dimmed
             ? 'wt-cell--dim'
             : ''
+  const hwValue = hardwired ? (hardwiredValue ?? patch?.get(hardwired.key) ?? hardwired.center) : null
+  const hwShort = hardwired && hwValue !== null ? formatHardwiredShort(hardwired, hwValue) : ''
+  const hwTitle = hardwired && hwValue !== null ? hardwiredRouteTitle(hardwired, hwValue) : ''
+  const cellTitle = hardwired
+    ? `Slot ${slot}: ${label} — drag vertically to edit depth (Shift = fine), double-click to reset to 0, right-click for modulation · ${hwTitle} (drag the HW badge to adjust hardwired, double-click it to reset to 0)`
+    : `Slot ${slot}: ${label} — drag vertically to edit depth (Shift = fine), double-click to reset to 0, right-click for modulation`
 
   return (
     <div
       ref={cellRef}
       className={`wt-cell wt-cell--active ${isPos ? 'wt-cell--pos' : 'wt-cell--neg'} ${hasMods ? 'wt-cell--modulated' : ''} ${showLive ? 'wt-cell--live' : ''} ${muted ? 'wt-cell--muted' : ''} ${traceCls}`}
-      title={`Slot ${slot}: drag vertically to edit depth (Shift = fine), double-click to reset to 0, right-click for modulation`}
+      tabIndex={0}
+      aria-label={`Mod Matrix slot ${slot}: ${label}${hardwired ? `; ${hwTitle}` : ''}`}
+      title={cellTitle}
       onMouseEnter={() => onHoverSlot(slot)}
       onMouseLeave={() => onHoverSlot(null)}
       onContextMenu={(e) => {
@@ -375,7 +479,7 @@ function MatrixCell({
         if (e.button !== 0) return
         if ((e.target as HTMLElement).closest('.mod-tip')) return
         hideTip()
-        if ((e.target as HTMLElement).closest('.wt-cell__clear, .wt-cell__mute, .wt-mod-ring')) return
+        if ((e.target as HTMLElement).closest('.wt-cell__clear, .wt-cell__mute, .wt-mod-ring, .wt-cell__hw-badge')) return
         e.currentTarget.setPointerCapture(e.pointerId)
         beginGesture()
         dragRef.current = { startY: e.clientY, startVal: depth, slot }
@@ -455,6 +559,53 @@ function MatrixCell({
           }}
         />
       )}
+      {hardwired && hwValue !== null && (
+        <span
+          className={`wt-cell__hw-badge${hwValue === hardwired.center ? ' is-zero' : ''}`}
+          title={`${hwTitle} — drag to adjust hardwired (Shift = fine), double-click = 0; does not change Matrix slot ${slot}`}
+          aria-label={`Hardwired ${hardwired.sourceLabel} to ${hardwired.targetLabel}: ${hwShort}`}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return
+            e.stopPropagation()
+            e.currentTarget.setPointerCapture(e.pointerId)
+            beginGesture()
+            hwDrag.current = { startY: e.clientY, startVal: hwValue, key: hardwired.key }
+          }}
+          onPointerMove={(e) => {
+            const d = hwDrag.current
+            if (!d) return
+            e.stopPropagation()
+            const sens = e.shiftKey ? 1.2 : 5.0
+            const px = (d.startY - e.clientY) / getUiScale()
+            const next = e.shiftKey
+              ? Math.round(d.startVal + px * sens)
+              : snapToCenter(d.startVal, px, sens, hardwired.center)
+            set(hardwired.key, Math.max(hardwired.min, Math.min(hardwired.max, next)))
+          }}
+          onPointerUp={(e) => {
+            if (!hwDrag.current) return
+            e.stopPropagation()
+            hwDrag.current = null
+            endGesture()
+          }}
+          onPointerCancel={(e) => {
+            if (!hwDrag.current) return
+            e.stopPropagation()
+            hwDrag.current = null
+            endGesture()
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation()
+            set(hardwired.key, hardwired.center)
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+          }}
+        >
+          HW {hwShort}
+        </span>
+      )}
       <button
         type="button"
         className={`wt-cell__mute${muted ? ' is-muted' : ''}`}
@@ -495,6 +646,7 @@ export function ModMatrixView() {
   const [addSource, setAddSource] = useState(1)
   const [pinnedSources, setPinnedSources] = useState<number[]>(() => loadPinned().sources)
   const [pinnedTargets, setPinnedTargets] = useState<number[]>(() => loadPinned().targets)
+  const [showHardwired, setShowHardwired] = useState<boolean>(() => loadShowHardwired())
   const [headerMenu, setHeaderMenu] = useState<HeaderMenuState | null>(null)
   const [pick, setPick] = useState<PickState | null>(null)
   const dismissPick = useCallback(() => setPick(null), [])
@@ -507,6 +659,14 @@ export function ModMatrixView() {
       // view preference only
     }
   }, [pinnedSources, pinnedTargets])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HARDWIRED_VISIBLE_KEY, showHardwired ? '1' : '0')
+    } catch {
+      // view preference only
+    }
+  }, [showHardwired])
 
   useEffect(() => {
     if (!headerMenu) return
@@ -574,8 +734,24 @@ export function ModMatrixView() {
   }
   const activeTargetSet = new Set(activeTargetIds)
   const activeSourceSet = new Set(activeSourceIds)
-  const targetIds = mergeIds(activeTargetIds, pinnedTargets)
-  const sourceIds = mergeIds(activeSourceIds, pinnedSources)
+  const pinnedTargetSet = new Set(pinnedTargets)
+  const pinnedSourceSet = new Set(pinnedSources)
+  const hardwiredTargetIds: number[] = []
+  const hardwiredSourceIds: number[] = []
+  const hardwiredMap = new Map<string, HardwiredRoute>()
+  if (showHardwired) {
+    for (const route of HARDWIRED_ROUTES) {
+      pushUnique(hardwiredTargetIds, route.targetId)
+      pushUnique(hardwiredSourceIds, route.sourceId)
+      hardwiredMap.set(`${route.targetId}:${route.sourceId}`, route)
+    }
+  }
+  const hardwiredTargetSet = new Set(hardwiredTargetIds)
+  const hardwiredSourceSet = new Set(hardwiredSourceIds)
+  // Active Matrix routes first, then hardwired columns/rows, then pinned placeholders.
+  const targetIds = mergeIds(mergeIds(activeTargetIds, hardwiredTargetIds), pinnedTargets)
+  const sourceIds = mergeIds(mergeIds(activeSourceIds, hardwiredSourceIds), pinnedSources)
+  const matrixEmpty = targetIds.length === 0 && sourceIds.length === 0
 
   // Lookup map: target -> source -> slot
   const cellMap = new Map<string, { n: number; depth: number }>()
@@ -793,13 +969,22 @@ export function ModMatrixView() {
   const menuTop = headerMenu ? Math.min(headerMenu.y, Math.max(8, vp.height - 130)) : 0
 
   return (
-    <div className="wt-wrap">
-      <div className="wt-toolbar">
+    <div className="wt-wrap wt-wrap--matrix">
+      <div className="wt-toolbar wt-toolbar--matrix">
         <div className="wt-stats">
-          <span className="wt-badge">{activeSlots.length} / {SLOT_COUNT} Active</span>
-          <span className="wt-hint">
-            {freeSlot ? `Next free: #${freeSlot}` : 'All 32 slots in use'} · Drag cell vertically for depth · Double-click to zero
+          <span className="wt-badge" title={freeSlot ? `Next free: #${freeSlot}` : 'All 32 slots in use'}>
+            {activeSlots.length} / {SLOT_COUNT} Active
           </span>
+          <button
+            type="button"
+            className={`wt-hw-toggle${showHardwired ? ' is-on' : ''}`}
+            aria-pressed={showHardwired}
+            title="Show/hide 10 module hardwired routes (Filter 1/2 & Amp)"
+            onClick={() => setShowHardwired((v) => !v)}
+          >
+            <span className="wt-hw-toggle__dot" aria-hidden="true" />
+            Hardwired
+          </button>
         </div>
 
         <div className="wt-add">
@@ -822,6 +1007,7 @@ export function ModMatrixView() {
             type="button"
             className="wt-btn wt-btn--accent"
             disabled={freeSlot === null}
+            title={freeSlot ? `Add route in next free slot #${freeSlot}` : 'All 32 slots in use'}
             onClick={handleAddForm}
           >
             + Add Route
@@ -846,33 +1032,67 @@ export function ModMatrixView() {
         </div>
       </div>
 
-      {/* Ableton Wavetable-style 2D Cross Grid (always shown, even with no active routes) */}
-      {activeSlots.length === 0 && (
-        <div className="wt-empty wt-empty--hint">
-          No active Mod Matrix routes in this patch yet. Pick a Target and Source above and click <strong>+ Add Route</strong>, or use the + buttons in the grid headers to pin a source column / target row.
+      {/* 2D cross grid: only the truly empty matrix (both axes empty) gets the guide. */}
+      {matrixEmpty ? (
+        <div className="wt-matrix-empty">
+          <p className="wt-matrix-empty__title">选 Target 和 Source，再点 Add Route</p>
+          <p className="wt-matrix-empty__hint">还没有路由。也可以先 Pin 一个 Source 列或 Target 行，再在矩阵里点 + 分配。</p>
+          <div className="wt-matrix-empty__actions">
+            <button
+              type="button"
+              className="wt-matrix-pin-btn"
+              title="Pin a source column to the matrix (view only, does not add a route)"
+              aria-label="Pin source column"
+              onClick={(e) => openPinPicker('source', e)}
+            >
+              + Pin Source
+            </button>
+            <button
+              type="button"
+              className="wt-matrix-pin-btn"
+              title="Pin a target row to the matrix (view only, does not add a route)"
+              aria-label="Pin target row"
+              onClick={(e) => openPinPicker('target', e)}
+            >
+              + Pin Target
+            </button>
+          </div>
         </div>
-      )}
-      <div className="wt-grid-scroll">
-        <table className="wt-grid">
-          <thead>
+      ) : (
+        <div className="wt-grid-scroll wt-grid-scroll--matrix">
+          <table className="wt-grid wt-grid--matrix">
+            <thead>
             <tr>
               <th className="wt-corner">Target</th>
               {sourceIds.map((srcId) => {
-                const lbl = srcLabelMap.get(srcId) ?? `Src ${srcId}`
-                const placeholder = !activeSourceSet.has(srcId)
+                const lbl = srcLabelMap.get(srcId) ?? hardwiredSourceLabel(srcId) ?? `Src ${srcId}`
+                const srcActive = activeSourceSet.has(srcId)
+                const srcHardwired = hardwiredSourceSet.has(srcId)
+                const srcPinned = pinnedSourceSet.has(srcId)
+                const placeholder = !srcActive && !srcHardwired
+                const hardwiredHeader = srcHardwired && !srcActive
+                const manageable = srcActive || (srcPinned && !srcHardwired)
+                const sourceTitle = hardwiredHeader
+                  ? `${lbl} — Hardwired module source (not a Matrix slot)`
+                  : `${lbl}${placeholder ? ' (placeholder)' : ''}${manageable ? ' — right-click to replace or delete' : ''}`
                 return (
                   <th
                     key={srcId}
-                    className={`wt-col ${sourceAccentClass(lbl)} ${placeholder ? 'wt-col--placeholder' : ''}`}
-                    title={`${lbl}${placeholder ? ' (placeholder)' : ''} — right-click to replace or delete`}
+                    className={`wt-col ${sourceAccentClass(lbl)} ${placeholder ? 'wt-col--placeholder' : ''}${hardwiredHeader ? ' wt-col--hardwired' : ''}`}
+                    title={sourceTitle}
                     onContextMenu={(e) => {
+                      if (!manageable) {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        return
+                      }
                       e.preventDefault()
                       e.stopPropagation()
                       const pt = toUiPoint(e.clientX, e.clientY)
                       setHeaderMenu({ kind: 'source', id: srcId, x: pt.x, y: pt.y })
                     }}
                   >
-                    <span>{lbl}</span>
+                    <span className="wt-col__label">{lbl}</span>
                   </th>
                 )
               })}
@@ -880,8 +1100,8 @@ export function ModMatrixView() {
                 <button
                   type="button"
                   className="wt-add-btn"
-                  title="Pin a source column"
-                  aria-label="Pin a source column"
+                  title="Pin a source column to the matrix (view only, does not add a route)"
+                  aria-label="Pin source column"
                   onClick={(e) => openPinPicker('source', e)}
                 >
                   +
@@ -892,13 +1112,26 @@ export function ModMatrixView() {
           <tbody>
             {targetIds.map((tgtId) => {
               const tLabel = tgtLabelMap.get(tgtId) ?? `Target ${tgtId}`
-              const placeholder = !activeTargetSet.has(tgtId)
+              const tgtActive = activeTargetSet.has(tgtId)
+              const tgtHardwired = hardwiredTargetSet.has(tgtId)
+              const tgtPinned = pinnedTargetSet.has(tgtId)
+              const placeholder = !tgtActive && !tgtHardwired
+              const hardwiredHeader = tgtHardwired && !tgtActive
+              const manageable = tgtActive || (tgtPinned && !tgtHardwired)
+              const targetTitle = hardwiredHeader
+                ? `${tLabel} — Hardwired module target (not a Matrix slot)`
+                : `${tLabel}${placeholder ? ' (placeholder)' : ''}${manageable ? ' — right-click to replace or delete' : ''}`
               return (
                 <tr key={tgtId} ref={tgtId === highlightTarget ? hitRef : undefined} className={`${tgtId === highlightTarget ? 'wt-row--highlight' : ''}${placeholder ? ' wt-row--placeholder' : ''}`}>
                   <th
-                    className={`wt-row-head ${placeholder ? 'wt-row-head--placeholder' : ''}`}
-                    title={`${tLabel}${placeholder ? ' (placeholder)' : ''} — right-click to replace or delete`}
+                    className={`wt-row-head ${placeholder ? 'wt-row-head--placeholder' : ''}${hardwiredHeader ? ' wt-row-head--hardwired' : ''}`}
+                    title={targetTitle}
                     onContextMenu={(e) => {
+                      if (!manageable) {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        return
+                      }
                       e.preventDefault()
                       e.stopPropagation()
                       const pt = toUiPoint(e.clientX, e.clientY)
@@ -910,6 +1143,8 @@ export function ModMatrixView() {
                   {sourceIds.map((srcId) => {
                     const hit = cellMap.get(`${tgtId}:${srcId}`)
                     const slotNum = hit?.n ?? null
+                    const hardwired = hardwiredMap.get(`${tgtId}:${srcId}`)
+                    const hardwiredValue = hardwired ? patch.get(hardwired.key) : undefined
                     const traceRole: TraceRole =
                       slotNum !== null && hoveredSlot !== null
                         ? slotNum === hoveredSlot
@@ -923,38 +1158,48 @@ export function ModMatrixView() {
                     const dimmed = slotNum !== null && traceActive && traceRole === null
                     return (
                       <td key={srcId} className={`wt-td${tgtId === highlightTarget && srcId === highlightSource ? ' wt-td--highlight' : ''}`}>
-                        <MatrixCell
-                          slot={slotNum}
-                          targetIdx={tgtId}
-                          sourceIdx={srcId}
-                          depth={hit?.depth ?? CENTER_DEPTH}
-                          muted={slotNum !== null && slotNum in mutedDepths}
-                          traceRole={traceRole}
-                          dimmed={dimmed}
-                          onHoverSlot={setHoveredSlot}
-                          onCreate={handleCreate}
-                          onChangeDepth={(slot, d) => {
-                            if (slot in mutedDepths) {
-                              setMutedDepths((prev) => {
-                                const next = { ...prev }
-                                delete next[slot]
-                                return next
-                              })
-                            }
-                            set(`modmatrix${slot}depth`, d)
-                          }}
-                          onToggleMute={handleToggleMute}
-                          onClear={(slot) => {
-                            if (slot in mutedDepths) {
-                              setMutedDepths((prev) => {
-                                const next = { ...prev }
-                                delete next[slot]
-                                return next
-                              })
-                            }
-                            handleClear(slot)
-                          }}
-                        />
+                        {slotNum === null && hardwired ? (
+                          <HardwiredCell
+                            route={hardwired}
+                            value={hardwiredValue ?? hardwired.center}
+                            dimmed={traceActive}
+                          />
+                        ) : (
+                          <MatrixCell
+                            slot={slotNum}
+                            targetIdx={tgtId}
+                            sourceIdx={srcId}
+                            depth={hit?.depth ?? CENTER_DEPTH}
+                            muted={slotNum !== null && slotNum in mutedDepths}
+                            traceRole={traceRole}
+                            dimmed={dimmed}
+                            hardwired={hardwired}
+                            hardwiredValue={hardwiredValue}
+                            onHoverSlot={setHoveredSlot}
+                            onCreate={handleCreate}
+                            onChangeDepth={(slot, d) => {
+                              if (slot in mutedDepths) {
+                                setMutedDepths((prev) => {
+                                  const next = { ...prev }
+                                  delete next[slot]
+                                  return next
+                                })
+                              }
+                              set(`modmatrix${slot}depth`, d)
+                            }}
+                            onToggleMute={handleToggleMute}
+                            onClear={(slot) => {
+                              if (slot in mutedDepths) {
+                                setMutedDepths((prev) => {
+                                  const next = { ...prev }
+                                  delete next[slot]
+                                  return next
+                                })
+                              }
+                              handleClear(slot)
+                            }}
+                          />
+                        )}
                       </td>
                     )
                   })}
@@ -968,8 +1213,8 @@ export function ModMatrixView() {
                 <button
                   type="button"
                   className="wt-add-btn"
-                  title="Pin a target row"
-                  aria-label="Pin a target row"
+                  title="Pin a target row to the matrix (view only, does not add a route)"
+                  aria-label="Pin target row"
                   onClick={(e) => openPinPicker('target', e)}
                 >
                   +
@@ -980,9 +1225,10 @@ export function ModMatrixView() {
               ))}
               <td className="wt-td--add" />
             </tr>
-          </tfoot>
-        </table>
-      </div>
+            </tfoot>
+          </table>
+        </div>
+      )}
 
       {headerMenu && headerMenuInfo && (
         <div ref={headerMenuRef} className="wt-ctx" role="menu" style={{ left: menuLeft, top: menuTop }}>

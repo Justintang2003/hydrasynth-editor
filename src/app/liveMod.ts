@@ -60,6 +60,8 @@ const lfoElapsed = new Float64Array(5)
 const lfoRunning = [false, false, false, false, false]
 /** Index of the step held in One-Shot = Step mode (-1 before the first trigger). */
 const lfoStepIndex = new Float32Array(5).fill(-1)
+/** True once a One-Shot LFO has completed its single cycle and is holding phase 0. */
+const lfoOneShotDone = [false, false, false, false, false]
 
 const held = new Set<number>()
 let sustainPedal = false
@@ -542,20 +544,25 @@ function tick(nowSec: number) {
     const spec = lfoSpec(patch, i, true)
     const trigSync = patch.get(`lfo${i + 1}trigsync`) // 0=Poly, 1=Single, 2=Off (free-run)
     const stepMode = spec.oneShotMode === 2 && spec.wave === 10
+    if (!spec.oneShot || stepMode) lfoOneShotDone[i] = false
     if (stepMode) {
       const steps = spec.steps
       if (trigSync === 2 && dt > 0) {
-        // Free-running Step One-Shot advances one step per cycle in real time.
-        lfoElapsed[i] += dt
-        const idx = ((Math.floor(lfoElapsed[i] * spec.hz) % steps) + steps) % steps
-        lfoStepIndex[i] = idx
-        lfoPhase[i] = idx / steps
-        visualChanged = true
+        // Free-running Step One-Shot: integrate cycles incrementally so a modulated Rate
+        // speeds up / slows down the step index smoothly (never jumps or runs backwards).
+        if (spec.effHz > 0) {
+          lfoPhase[i] += dt * spec.effHz
+          const wrapped = ((lfoPhase[i] % 1) + 1) % 1
+          const idx = ((Math.floor(wrapped * steps) % steps) + steps) % steps
+          lfoStepIndex[i] = idx
+          visualChanged = true
+        }
       } else if (lfoStepIndex[i] < 0) {
         lfoStepIndex[i] = 0
         lfoPhase[i] = 0
       }
-      const idx = ((Math.round(lfoStepIndex[i]) % steps) + steps) % steps
+      const rawIdx = lfoStepIndex[i]
+      const idx = rawIdx < 0 ? 0 : ((Math.round(rawIdx) % steps) + steps) % steps
       const raw = patch.get(`lfo${i + 1}step${idx + 1}`)
       const stepVal = Math.max(-1, Math.min(1, (raw - 512) / 512))
       lfoVals[i] = quantizeLfoValue(stepVal, spec.quantize) * spec.level
@@ -563,24 +570,33 @@ function tick(nowSec: number) {
       const shouldRun = trigSync === 2 || lfoRunning[i]
       const prevPhase = lfoPhase[i]
       if (shouldRun && dt > 0) {
-        if (trigSync !== 2 || spec.oneShot) {
-          lfoElapsed[i] = spec.oneShot ? Math.min(spec.window, lfoElapsed[i] + dt) : lfoElapsed[i] + dt
+        const prevElapsed = lfoElapsed[i]
+        const delayApplies = trigSync !== 2 || spec.oneShot
+        if (delayApplies) {
+          lfoElapsed[i] = spec.oneShot
+            ? Math.min(Math.max(spec.window, prevElapsed), lfoElapsed[i] + dt)
+            : lfoElapsed[i] + dt
         }
-        const inDelay = (trigSync !== 2 || spec.oneShot) && spec.delay > 0 && lfoElapsed[i] < spec.delay
+        const inDelay = delayApplies && spec.delay > 0 && lfoElapsed[i] < spec.delay
         if (!inDelay && spec.effHz > 0) {
+          // Integrate the modulated instantaneous rate instead of multiplying total elapsed
+          // time by the current effHz (which made modulated LFOs jump backwards/forwards).
+          const activeDt = delayApplies && prevElapsed < spec.delay
+            ? Math.max(0, lfoElapsed[i] - spec.delay)
+            : dt
           if (spec.oneShot) {
-            // One-Shot plays a single cycle [0..1) and then returns to its initial value (phase 0).
-            const rawCycle = (lfoElapsed[i] - spec.delay) * spec.effHz
-            const next = rawCycle >= 1 ? 0 : Math.max(0, rawCycle)
-            if (next !== lfoPhase[i]) visualChanged = true
-            lfoPhase[i] = next
-          } else if (trigSync !== 2) {
-            // Delayed triggered LFOs derive phase from elapsed time so crossing the Delay
-            // boundary keeps the overshoot instead of restarting at 0 for that tick.
-            lfoPhase[i] = Math.max(0, lfoElapsed[i] - spec.delay) * spec.effHz
-            visualChanged = true
+            // One-Shot plays a single cycle [0..1) and then holds its initial value (phase 0).
+            if (!lfoOneShotDone[i]) {
+              lfoPhase[i] += activeDt * spec.effHz
+              if (lfoPhase[i] >= 1) {
+                lfoPhase[i] = 0
+                lfoOneShotDone[i] = true
+              }
+              visualChanged = true
+            }
           } else {
-            lfoPhase[i] += dt * spec.effHz
+            // Triggered non-One-Shot and free-running LFOs: integrate the instantaneous rate.
+            lfoPhase[i] += activeDt * spec.effHz
             visualChanged = true
           }
         } else {
@@ -702,6 +718,8 @@ export function getLfoLiveState(index: number): {
   delay: number
   fadeIn: number
   oneShot: boolean
+  /** True after a One-Shot LFO finished its single cycle and holds phase 0. */
+  oneShotDone: boolean
   window: number
 } {
   const patch = useEditor.getState().sync?.patch
@@ -723,6 +741,7 @@ export function getLfoLiveState(index: number): {
     delay: trigSync === 2 && !oneShot ? 0 : spec.delay,
     fadeIn: trigSync === 2 && !oneShot ? 0 : spec.fadeIn,
     oneShot,
+    oneShotDone: oneShot && lfoOneShotDone[index],
     window: spec.window,
   }
 }
@@ -779,17 +798,20 @@ function triggerGate(freshGate = true) {
       const next = lfoStepIndex[i] < 0 ? 0 : (Math.floor(lfoStepIndex[i]) + 1) % steps
       lfoStepIndex[i] = next
       lfoPhase[i] = next / steps
+      lfoOneShotDone[i] = false
       lfoRunning[i] = true
       continue
     }
     if (trigSync === 0) {
       lfoPhase[i] = 0
       lfoElapsed[i] = 0
+      lfoOneShotDone[i] = false
       lfoRunning[i] = true
     } else if (trigSync === 1) {
       if (freshGate) {
         lfoPhase[i] = 0
         lfoElapsed[i] = 0
+        lfoOneShotDone[i] = false
       }
       lfoRunning[i] = true
     }
@@ -948,6 +970,7 @@ export const __liveModTest = {
     lfoPhase.fill(0)
     lfoElapsed.fill(0)
     lfoStepIndex.fill(-1)
+    lfoOneShotDone.fill(false)
     lfoRunning.fill(false)
     held.clear()
     noteState.clear()

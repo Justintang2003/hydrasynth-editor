@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { PARAMS } from '../src/params/generated'
 import { Patch, param } from '../src/params/patch'
-import { RULE_PATTERNS, isShown } from '../src/ui/visibility'
+import { RULE_PATTERNS, isShown, mutantSourceKey } from '../src/ui/visibility'
+import { MODULES } from '../src/ui/layout'
+import { choicesOf } from '../src/params/display'
 import { fixtureBytes } from './fakeSynth'
 
 describe('control visibility', () => {
@@ -45,6 +47,26 @@ describe('control visibility', () => {
     expect(shown(3)).toEqual(['ratio', 'depth', 'feedback', 'wet'])
     expect(shown(5)).toEqual(['ratio', 'depth', 'feedback', 'warp3', 'wet'])
     expect(shown(7)).toEqual(['depth', 'feedback', 'wet'])
+  })
+
+  it('resolves the Overview Mutant Source key to match Detail for all modes', () => {
+    const p = patch()
+    for (const n of [1, 2, 3, 4]) {
+      const slot = MODULES.find((m) => m.id === `mutant${n}`)!.pages[0].slots[1] as string[]
+      for (let mode = 0; mode <= 7; mode++) {
+        p.set(`mutant${n}mode`, mode)
+        const detailKey = slot.find((k) => p.isActive(param(k)) && isShown(k, p)) ?? null
+        expect(mutantSourceKey(n, mode)).toBe(detailKey)
+      }
+      // Mode 2 (Osc Sync) exposes Osc 1-3 choice table and its dedicated NRPN.
+      p.set(`mutant${n}mode`, 2)
+      const syncKey = mutantSourceKey(n, 2)!
+      expect(syncKey).toBe(`mutant${n}sourceoscsync`)
+      expect(choicesOf(param(syncKey)).map(([, label]) => label)).toEqual(['Osc 1', 'Osc 2', 'Osc 3'])
+      expect(param(syncKey).nrpn?.param).toBe(8098)
+      // Mode 1 (WavStack) has no Source control.
+      expect(mutantSourceKey(n, 1)).toBeNull()
+    }
   })
 
   it('gives the FX knobs no meaning under Bypass, so only Dry/Wet remains', () => {

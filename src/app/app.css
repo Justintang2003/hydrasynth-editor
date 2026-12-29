@@ -1895,9 +1895,17 @@ select {
 }
 
 /* ================= Visual polish: global surfaces, status, motion ================= */
-body {
-  background:
-    radial-gradient(1200px 620px at 50% -12%, #24262c 0%, #18191c 52%, #131416 100%) fixed;
+/* No background-attachment: fixed on body (macOS Chrome repaints the whole root when
+   animated SVG layers composite over it). Use a static viewport-sized pseudo-element layer. */
+html { background: #131416; }
+body { background: transparent; }
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(1200px 620px at 50% -12%, #24262c 0%, #18191c 52%, #131416 100%);
 }
 
 .panel {
