@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { choicesOf, formatValue } from '../params/display'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { choicesOf, formatValue, parseDisplayValue } from '../params/display'
+import type { ParamDef } from '../params/types'
 import { param } from '../params/patch'
 import { useEditor, useGesture } from './store'
 import { ParamControl } from './controls/ParamControl'
@@ -40,6 +41,13 @@ const SLOT_COUNT = 32
 const CENTER_DEPTH = 512
 const PIN_KEY = 'hydrasynth-editor.modmatrix.pinned'
 const HARDWIRED_VISIBLE_KEY = 'hydrasynth-editor.modmatrix.showHardwired'
+const RAIL_VISIBLE_KEY = 'hydrasynth-editor.modmatrix.showRail'
+const MATRIX_ROW_HEAD_W = 156
+const MATRIX_ADD_COL_W = 32
+const MATRIX_COL_MIN_W = 92
+const MATRIX_COL_MAX_W = 148
+const MATRIX_GAP_PX = 3
+const MATRIX_SCROLL_PAD_X = 4
 const HARDWIRED_ROUTES = buildHardwiredRoutes(BUILTIN_MOD_SOURCES)
 const noopSubscribe = () => () => {}
 const zeroSnapshot = () => 0
@@ -48,6 +56,16 @@ const zeroSnapshot = () => 0
 function loadShowHardwired(): boolean {
   try {
     const raw = localStorage.getItem(HARDWIRED_VISIBLE_KEY)
+    if (raw === '0' || raw === 'false') return false
+  } catch {
+    // view preference only
+  }
+  return true
+}
+
+function loadShowRail(): boolean {
+  try {
+    const raw = localStorage.getItem(RAIL_VISIBLE_KEY)
     if (raw === '0' || raw === 'false') return false
   } catch {
     // view preference only
@@ -632,6 +650,261 @@ function MatrixCell({
   )
 }
 
+function ActiveRouteItem({
+  slot,
+  srcLbl,
+  tgtLbl,
+  depth,
+  depthDef,
+  muted,
+  selected,
+  traceRole,
+  onHoverSlot,
+  onSelect,
+  onSelectAndLocate,
+  onChangeDepth,
+  onToggleMute,
+  onClear,
+}: {
+  slot: number
+  srcLbl: string
+  tgtLbl: string
+  depth: number
+  depthDef: ParamDef
+  muted: boolean
+  selected: boolean
+  traceRole: TraceRole
+  onHoverSlot: (slot: number | null) => void
+  onSelect: (slot: number) => void
+  onSelectAndLocate: (slot: number) => void
+  onChangeDepth: (slot: number, depth: number) => void
+  onToggleMute: (slot: number, currentDepth: number) => void
+  onClear: (slot: number) => void
+}) {
+  const { beginGesture, endGesture } = useGesture()
+  const [dragging, setDragging] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const dragRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    startVal: number
+    moved: boolean
+    gestureStarted: boolean
+  } | null>(null)
+  const suppressClickRef = useRef(false)
+  const cancelledRef = useRef(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!editing) return
+    inputRef.current?.focus()
+    inputRef.current?.select()
+  }, [editing])
+
+  useEffect(() => {
+    return () => {
+      if (dragRef.current?.gestureStarted) {
+        dragRef.current = null
+        endGesture()
+      }
+    }
+  }, [endGesture])
+
+  const depthText = muted ? '0.0' : formatValue(depthDef, depth)
+  const isPos = depth >= CENTER_DEPTH
+
+  const openEditor = (e: React.MouseEvent) => {
+    e.stopPropagation()
+    e.preventDefault()
+    if (dragRef.current?.gestureStarted) {
+      endGesture()
+    }
+    dragRef.current = null
+    setDragging(false)
+    cancelledRef.current = false
+    setDraft(depthText)
+    setEditing(true)
+    onSelect(slot)
+  }
+
+  const commitEdit = () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false
+      setEditing(false)
+      return
+    }
+    const raw = parseDisplayValue(depthDef, draft, depth)
+    if (raw !== null) {
+      onChangeDepth(slot, Math.max(0, Math.min(1024, raw)))
+    }
+    setEditing(false)
+  }
+
+  const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current
+    if (!d || d.pointerId !== e.pointerId) return
+    const wasMoved = d.moved
+    const gestureStarted = d.gestureStarted
+    dragRef.current = null
+    if (gestureStarted) {
+      endGesture()
+      setDragging(false)
+    }
+    if (wasMoved) {
+      suppressClickRef.current = true
+    }
+  }
+
+  const cls = [
+    'wt-route-item',
+    muted ? 'is-muted' : '',
+    selected ? 'is-selected' : '',
+    dragging ? 'is-dragging' : '',
+    traceRole === 'self'
+      ? 'is-hovered'
+      : traceRole === 'upstream'
+        ? 'is-trace-up'
+        : traceRole === 'downstream'
+          ? 'is-trace-down'
+          : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+
+  return (
+    <div
+      className={cls}
+      data-route-slot={slot}
+      title={`#${slot}: ${srcLbl} → ${tgtLbl} (${depthText}) — click to locate, drag vertically to adjust depth (Shift = fine), double-click value to type`}
+      onMouseEnter={() => onHoverSlot(slot)}
+      onMouseLeave={() => onHoverSlot(null)}
+      onPointerDown={(e) => {
+        if (e.button !== 0 || editing) return
+        if ((e.target as HTMLElement).closest('.wt-route-item__btn, .wt-route-item__input')) return
+        dragRef.current = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          startVal: muted ? CENTER_DEPTH : depth,
+          moved: false,
+          gestureStarted: false,
+        }
+      }}
+      onPointerMove={(e) => {
+        const d = dragRef.current
+        if (!d || d.pointerId !== e.pointerId) return
+        if ((e.buttons & 1) === 0) {
+          finishDrag(e)
+          return
+        }
+        if (!d.moved) {
+          if (Math.abs(e.clientX - d.startX) < 3 && Math.abs(e.clientY - d.startY) < 3) return
+          d.moved = true
+          d.gestureStarted = true
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId)
+          } catch {
+            // capture may fail on synthetic pointer events
+          }
+          beginGesture()
+          setDragging(true)
+          onSelect(slot)
+        }
+        const sens = e.shiftKey ? 1.2 : 5.0
+        const px = (d.startY - e.clientY) / getUiScale()
+        const next = Math.max(
+          0,
+          Math.min(
+            1024,
+            e.shiftKey
+              ? Math.round(d.startVal + px * sens)
+              : snapToCenter(d.startVal, px, sens, CENTER_DEPTH),
+          ),
+        )
+        onChangeDepth(slot, next)
+      }}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      onClick={(e) => {
+        if (editing) return
+        if ((e.target as HTMLElement).closest('.wt-route-item__btn, .wt-route-item__input')) return
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false
+          return
+        }
+        onSelectAndLocate(slot)
+      }}
+    >
+      <span className="wt-route-item__slot">#{slot}</span>
+      <span className="wt-route-item__path">
+        <span className="wt-route-item__src">{srcLbl}</span>
+        <span className="wt-route-item__sep">→</span>
+        <span className="wt-route-item__tgt">{tgtLbl}</span>
+      </span>
+      {editing ? (
+        <input
+          ref={inputRef}
+          type="text"
+          inputMode="decimal"
+          className="wt-route-item__input"
+          aria-label={`Depth for slot ${slot}`}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            e.stopPropagation()
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              commitEdit()
+            } else if (e.key === 'Escape') {
+              e.preventDefault()
+              cancelledRef.current = true
+              setEditing(false)
+            }
+          }}
+          onBlur={commitEdit}
+        />
+      ) : (
+        <span
+          className={`wt-route-item__depth ${isPos ? 'is-pos' : 'is-neg'}${muted ? ' is-muted' : ''}`}
+          title="Double-click value to type depth (-128.0 to 128.0)"
+          onDoubleClick={openEditor}
+        >
+          {depthText}
+        </span>
+      )}
+      <button
+        type="button"
+        className={`wt-route-item__btn wt-route-item__mute${muted ? ' is-muted' : ''}`}
+        title={muted ? `Unmute slot ${slot} (restore depth)` : `Mute slot ${slot} (temporary 0)`}
+        aria-label={muted ? `Unmute slot ${slot}` : `Mute slot ${slot}`}
+        onClick={(e) => {
+          e.stopPropagation()
+          onToggleMute(slot, depth)
+        }}
+      >
+        M
+      </button>
+      <button
+        type="button"
+        className="wt-route-item__btn wt-route-item__clear"
+        title={`Clear slot ${slot}`}
+        aria-label={`Clear slot ${slot}`}
+        onClick={(e) => {
+          e.stopPropagation()
+          onClear(slot)
+        }}
+      >
+        ×
+      </button>
+    </div>
+  )
+}
+
 export function ModMatrixView() {
   useEditor((s) => s.sync?.revision)
   const patch = useEditor((s) => s.sync?.patch ?? null)
@@ -641,16 +914,21 @@ export function ModMatrixView() {
 
   const [showList, setShowList] = useState(false)
   const [hoveredSlot, setHoveredSlot] = useState<number | null>(null)
+  const [selectedRouteSlot, setSelectedRouteSlot] = useState<number | null>(null)
   const [mutedDepths, setMutedDepths] = useState<Record<number, number>>({})
   const [addTarget, setAddTarget] = useState(1)
   const [addSource, setAddSource] = useState(1)
   const [pinnedSources, setPinnedSources] = useState<number[]>(() => loadPinned().sources)
   const [pinnedTargets, setPinnedTargets] = useState<number[]>(() => loadPinned().targets)
   const [showHardwired, setShowHardwired] = useState<boolean>(() => loadShowHardwired())
+  const [showRail, setShowRail] = useState<boolean>(() => loadShowRail())
+  const [gridClientWidth, setGridClientWidth] = useState(0)
   const [headerMenu, setHeaderMenu] = useState<HeaderMenuState | null>(null)
   const [pick, setPick] = useState<PickState | null>(null)
   const dismissPick = useCallback(() => setPick(null), [])
   const headerMenuRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const depthDef = useMemo(() => param('modmatrix1depth'), [])
 
   useEffect(() => {
     try {
@@ -667,6 +945,28 @@ export function ModMatrixView() {
       // view preference only
     }
   }, [showHardwired])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(RAIL_VISIBLE_KEY, showRail ? '1' : '0')
+    } catch {
+      // view preference only
+    }
+  }, [showRail])
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const measure = () => {
+      const next = el.clientWidth
+      setGridClientWidth((prev) => (prev === next ? prev : next))
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [showRail, showHardwired, !!patch])
 
   useEffect(() => {
     if (!headerMenu) return
@@ -752,6 +1052,49 @@ export function ModMatrixView() {
   const targetIds = mergeIds(mergeIds(activeTargetIds, hardwiredTargetIds), pinnedTargets)
   const sourceIds = mergeIds(mergeIds(activeSourceIds, hardwiredSourceIds), pinnedSources)
   const matrixEmpty = targetIds.length === 0 && sourceIds.length === 0
+  const sourceCount = sourceIds.length
+  const availGridW = gridClientWidth > 0
+    ? gridClientWidth - MATRIX_SCROLL_PAD_X - MATRIX_ROW_HEAD_W - MATRIX_ADD_COL_W - (sourceCount + 3) * MATRIX_GAP_PX
+    : 0
+  const colW = sourceCount > 0 && gridClientWidth > 0
+    ? Math.min(MATRIX_COL_MAX_W, Math.max(MATRIX_COL_MIN_W, Math.floor(availGridW / sourceCount)))
+    : 104
+  const tableW = MATRIX_ROW_HEAD_W + sourceCount * colW + MATRIX_ADD_COL_W + (sourceCount + 3) * MATRIX_GAP_PX
+  const gridStyle = {
+    '--wt-mat-col-w': `${colW}px`,
+    '--wt-mat-table-w': `${tableW}px`,
+  } as React.CSSProperties
+
+  const scrollToSlot = (slotNum: number) => {
+    const scrollEl = scrollRef.current
+    if (!scrollEl) return
+    const td = scrollEl.querySelector<HTMLElement>(`td[data-slot="${slotNum}"]`)
+    if (!td) return
+    const scale = getUiScale() || 1
+    const sRect = scrollEl.getBoundingClientRect()
+    const cRect = td.getBoundingClientRect()
+    const padLeft = (MATRIX_ROW_HEAD_W + 16) * scale
+    const padTop = 48 * scale
+    const padEdge = 12 * scale
+    const deltaX = cRect.left < sRect.left + padLeft
+      ? (cRect.left - (sRect.left + padLeft)) / scale
+      : cRect.right > sRect.right - padEdge
+        ? (cRect.right - (sRect.right - padEdge)) / scale
+        : 0
+    const deltaY = cRect.top < sRect.top + padTop
+      ? (cRect.top - (sRect.top + padTop)) / scale
+      : cRect.bottom > sRect.bottom - padEdge
+        ? (cRect.bottom - (sRect.bottom - padEdge)) / scale
+        : 0
+    if (Math.abs(deltaX) > 1 || Math.abs(deltaY) > 1) {
+      scrollEl.scrollTo({
+        left: Math.max(0, scrollEl.scrollLeft + deltaX),
+        top: Math.max(0, scrollEl.scrollTop + deltaY),
+        behavior: 'smooth',
+      })
+    }
+    setHoveredSlot(slotNum)
+  }
 
   // Lookup map: target -> source -> slot
   const cellMap = new Map<string, { n: number; depth: number }>()
@@ -863,6 +1206,7 @@ export function ModMatrixView() {
     })
     setMutedDepths({})
     setHoveredSlot(null)
+    setSelectedRouteSlot(null)
   }
 
   // Pinning placeholders is view-only (no patch edits, no undo).
@@ -1029,39 +1373,57 @@ export function ModMatrixView() {
           >
             {showList ? 'Hide 32 Slots' : 'Edit 32 Slots'}
           </button>
+          <button
+            type="button"
+            className={`wt-btn wt-matrix-rail-toggle${showRail ? ' is-on' : ''}`}
+            aria-pressed={showRail}
+            title="Show/hide Active Routes side panel"
+            onClick={() => setShowRail((v) => !v)}
+          >
+            Routes ({activeSlots.length})
+          </button>
         </div>
       </div>
 
-      {/* 2D cross grid: only the truly empty matrix (both axes empty) gets the guide. */}
-      {matrixEmpty ? (
-        <div className="wt-matrix-empty">
-          <p className="wt-matrix-empty__title">选 Target 和 Source，再点 Add Route</p>
-          <p className="wt-matrix-empty__hint">还没有路由。也可以先 Pin 一个 Source 列或 Target 行，再在矩阵里点 + 分配。</p>
-          <div className="wt-matrix-empty__actions">
-            <button
-              type="button"
-              className="wt-matrix-pin-btn"
-              title="Pin a source column to the matrix (view only, does not add a route)"
-              aria-label="Pin source column"
-              onClick={(e) => openPinPicker('source', e)}
-            >
-              + Pin Source
-            </button>
-            <button
-              type="button"
-              className="wt-matrix-pin-btn"
-              title="Pin a target row to the matrix (view only, does not add a route)"
-              aria-label="Pin target row"
-              onClick={(e) => openPinPicker('target', e)}
-            >
-              + Pin Target
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="wt-grid-scroll wt-grid-scroll--matrix">
-          <table className="wt-grid wt-grid--matrix">
-            <thead>
+      {/* Main A+B layout: adaptive matrix grid on the left, collapsible Active Routes rail on the right. */}
+      <div className={`wt-matrix-layout${showRail ? '' : ' wt-matrix-layout--no-rail'}`}>
+        <div className="wt-matrix-main">
+          {matrixEmpty ? (
+            <div className="wt-matrix-empty">
+              <p className="wt-matrix-empty__title">Select a Target and Source, then click Add Route</p>
+              <p className="wt-matrix-empty__hint">No routes yet. You can also pin a Source column or Target row, then click + in the grid to assign.</p>
+              <div className="wt-matrix-empty__actions">
+                <button
+                  type="button"
+                  className="wt-matrix-pin-btn"
+                  title="Pin a source column to the matrix (view only, does not add a route)"
+                  aria-label="Pin source column"
+                  onClick={(e) => openPinPicker('source', e)}
+                >
+                  + Pin Source
+                </button>
+                <button
+                  type="button"
+                  className="wt-matrix-pin-btn"
+                  title="Pin a target row to the matrix (view only, does not add a route)"
+                  aria-label="Pin target row"
+                  onClick={(e) => openPinPicker('target', e)}
+                >
+                  + Pin Target
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div ref={scrollRef} className="wt-grid-scroll wt-grid-scroll--matrix">
+              <table className="wt-grid wt-grid--matrix" style={gridStyle}>
+                <colgroup>
+                  <col style={{ width: `${MATRIX_ROW_HEAD_W}px` }} />
+                  {sourceIds.map((srcId) => (
+                    <col key={srcId} style={{ width: `${colW}px` }} />
+                  ))}
+                  <col style={{ width: `${MATRIX_ADD_COL_W}px` }} />
+                </colgroup>
+                <thead>
             <tr>
               <th className="wt-corner">Target</th>
               {sourceIds.map((srcId) => {
@@ -1157,7 +1519,11 @@ export function ModMatrixView() {
                         : null
                     const dimmed = slotNum !== null && traceActive && traceRole === null
                     return (
-                      <td key={srcId} className={`wt-td${tgtId === highlightTarget && srcId === highlightSource ? ' wt-td--highlight' : ''}`}>
+                      <td
+                        key={srcId}
+                        data-slot={slotNum ?? undefined}
+                        className={`wt-td${tgtId === highlightTarget && srcId === highlightSource ? ' wt-td--highlight' : ''}`}
+                      >
                         {slotNum === null && hardwired ? (
                           <HardwiredCell
                             route={hardwired}
@@ -1203,6 +1569,7 @@ export function ModMatrixView() {
                       </td>
                     )
                   })}
+                  <td className="wt-td--add" />
                 </tr>
               )
             })}
@@ -1229,6 +1596,94 @@ export function ModMatrixView() {
           </table>
         </div>
       )}
+        </div>
+
+        {showRail && (
+          <aside className="wt-matrix-rail" aria-label="Active Mod Matrix routes">
+            <div className="wt-matrix-rail__head">
+              <span className="wt-matrix-rail__title">
+                Active Routes <span className="wt-matrix-rail__count">({activeSlots.length}/{SLOT_COUNT})</span>
+              </span>
+              <button
+                type="button"
+                className="wt-matrix-rail__close"
+                title="Collapse Active Routes panel"
+                aria-label="Collapse Active Routes panel"
+                onClick={() => setShowRail(false)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="wt-matrix-rail__list">
+              {activeSlots.length === 0 ? (
+                <div className="wt-matrix-rail__empty">
+                  <p className="wt-matrix-rail__empty-title">No active Matrix routes yet.</p>
+                  <p className="wt-matrix-rail__empty-hint">
+                    {showHardwired ? 'Hardwired routes remain shown separately on the grid. ' : ''}
+                    Use + Add Route or click any + cell to assign one.
+                  </p>
+                </div>
+              ) : (
+                activeSlots.map((s) => {
+                  const srcLbl = srcLabelMap.get(s.src) ?? `Src ${s.src}`
+                  const tgtLbl = tgtLabelMap.get(s.tgt) ?? `Target ${s.tgt}`
+                  const traceRole: TraceRole =
+                    hoveredSlot !== null
+                      ? s.n === hoveredSlot
+                        ? 'self'
+                        : traceUpstream.has(s.n)
+                          ? 'upstream'
+                          : traceDownstream.has(s.n)
+                            ? 'downstream'
+                            : null
+                      : null
+                  return (
+                    <ActiveRouteItem
+                      key={s.n}
+                      slot={s.n}
+                      srcLbl={srcLbl}
+                      tgtLbl={tgtLbl}
+                      depth={s.depth}
+                      depthDef={depthDef}
+                      muted={s.n in mutedDepths}
+                      selected={selectedRouteSlot === s.n}
+                      traceRole={traceRole}
+                      onHoverSlot={setHoveredSlot}
+                      onSelect={setSelectedRouteSlot}
+                      onSelectAndLocate={(slot) => {
+                        setSelectedRouteSlot(slot)
+                        scrollToSlot(slot)
+                      }}
+                      onChangeDepth={(slot, d) => {
+                        if (slot in mutedDepths) {
+                          setMutedDepths((prev) => {
+                            const next = { ...prev }
+                            delete next[slot]
+                            return next
+                          })
+                        }
+                        set(`modmatrix${slot}depth`, d)
+                      }}
+                      onToggleMute={handleToggleMute}
+                      onClear={(slot) => {
+                        if (slot in mutedDepths) {
+                          setMutedDepths((prev) => {
+                            const next = { ...prev }
+                            delete next[slot]
+                            return next
+                          })
+                        }
+                        if (selectedRouteSlot === slot) setSelectedRouteSlot(null)
+                        handleClear(slot)
+                      }}
+                    />
+                  )
+                })
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
 
       {headerMenu && headerMenuInfo && (
         <div ref={headerMenuRef} className="wt-ctx" role="menu" style={{ left: menuLeft, top: menuTop }}>
