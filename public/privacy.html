@@ -57,113 +57,187 @@
         padding: 14px 18px;
       }
       code {
-        font-size: 14px;
+        font-size: 13.5px;
       }
     </style>
   </head>
   <body>
     <main>
-      <p><a href="./">← Back to the editor</a></p>
+      <p><a href="./">← Back to Hydrasynth Editor</a></p>
       <h1>Privacy</h1>
-      <p class="meta">Hydrasynth Editor · last updated 11 October 2026</p>
+      <p class="meta">Hydrasynth Editor · last updated 30 December 2026</p>
 
       <div class="summary">
         <p>
-          <strong>In short:</strong> the editor runs entirely in your browser.
-          It has no accounts, no cookies, no analytics or tracking, and it loads
-          nothing from other sites. Your patches, backups and recordings never
-          leave your computer.
+          <strong>In short:</strong> in default editor mode, Hydrasynth Editor
+          runs entirely in your browser with no accounts, no cookies, and no
+          analytics or tracking. Your patches, backups, and recordings stay on
+          your device.
         </p>
         <p>
-          The only personal data involved is your IP address, which GitHub, the
-          host of this page, logs when you open it.
+          Only if you explicitly enable <strong>AI Tutor BYOK</strong> and
+          trigger a generation, test connection, or model-list fetch does your
+          browser send requests <strong>directly to the AI provider you select</strong>
+          — with no intermediary relay server operated by this site.
         </p>
       </div>
 
       <h2>Who is responsible</h2>
       <p>
-        Peter Witzel, peter@privatepublic.de<br />
-        Hydrasynth Editor is a non-commercial hobby project.
+        This deployment (<a
+          href="https://github.com/Justintang2003/hydrasynth-editor"
+          >Justintang2003/hydrasynth-editor</a
+        >) is a non-commercial community project. You can reach the maintainer
+        for privacy or site questions via
+        <a href="https://github.com/Justintang2003/hydrasynth-editor/issues"
+          >GitHub Issues</a
+        > on that repository.
+      </p>
+      <p>
+        Hydrasynth Editor builds on the open-source upstream
+        <code>hydrasynth-editor</code> (MIT License, copyright Peter Witzel) and
+        third-party works documented in
+        <a
+          href="https://github.com/Justintang2003/hydrasynth-editor/blob/main/LICENSE"
+          >LICENSE</a
+        >
+        and
+        <a
+          href="https://github.com/Justintang2003/hydrasynth-editor/blob/main/NOTICE"
+          >NOTICE</a
+        >. The upstream author is not the operator or data controller of this
+        deployment.
       </p>
 
       <h2>Hosting by GitHub Pages</h2>
       <p>
         This page is hosted on GitHub Pages, a service of GitHub (GitHub, Inc.,
         USA, and GitHub B.V., Prins Bernhardplein 200, 1097 JB Amsterdam,
-        Netherlands). When you open the editor, GitHub logs your IP address and
+        Netherlands). When you open the site, GitHub logs your IP address and
         stores it for security purposes, as
         <a
           href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages"
           >GitHub’s documentation</a
         >
-        states. I have no access to these logs.
+        states. The maintainer of this deployment has no access to these logs.
       </p>
       <p>
         The legal basis is Art. 6(1)(f) GDPR: the legitimate interest in
-        providing the editor securely and reliably. GitHub may process the data
-        in the USA; GitHub complies with the EU-U.S. Data Privacy Framework.
-        Details are in the
+        providing the site securely and reliably. Details are in the
         <a
           href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement"
           >GitHub Privacy Statement</a
         >.
       </p>
 
-      <h2>What the editor does in your browser</h2>
+      <h2>What happens in your browser</h2>
       <ul>
         <li>
           <strong>MIDI:</strong> with your permission, the editor talks to your
           synth through your browser’s Web MIDI. MIDI data goes only between
-          your browser and the synth.
+          your browser and your synth; MIDI data is not sent to any server.
         </li>
         <li>
-          <strong>Files:</strong> backup files and recordings you open are read
-          in your browser, and the files you save (backups, patches) are made
-          there. Nothing is uploaded.
+          <strong>Files:</strong> <code>.syx</code> patch files, backup files,
+          and recordings you open are processed locally in your browser, and the
+          files you save (backups, patches) are made there. Nothing is uploaded
+          by the editor.
         </li>
         <li>
-          <strong>Browser storage:</strong> the MIDI channel you choose is kept
-          in your browser’s local storage
-          (<code>hydrasynth-editor.channel</code>), and some dialog choices in
-          its session storage for the current tab. They stay on your device and
-          are never sent anywhere. Clearing this site’s data in your browser
-          deletes them.
+          <strong>Same-site assets:</strong> wave data, wave pictures, the
+          pronunciation dictionary, fonts, and preview images are loaded from
+          this same site.
         </li>
         <li>
-          <strong>Its own files:</strong> the editor loads its wave data, wave
-          pictures and pronunciation dictionary from this same site, nowhere
-          else.
+          <strong>Optional AI Tutor BYOK (direct requests):</strong> if you
+          configure and actively use AI Tutor BYOK — choosing OpenRouter,
+          OpenAI, DeepSeek, Gemini, Ollama, or a Custom endpoint — your browser
+          sends your prompt and relevant patch parameter summaries directly to
+          that chosen endpoint when you click Generate, Test Connection, or
+          Fetch Models. There is no relay server operated by this site. Data
+          sent to a third-party provider is governed by that provider’s own
+          privacy policy.
+        </li>
+      </ul>
+
+      <h2>Browser storage</h2>
+      <p>
+        Preferences and local caches stay strictly on your device and are never
+        transmitted anywhere by this site. Clearing site data in your browser
+        removes all of them:
+      </p>
+      <ul>
+        <li>
+          <strong>Editor &amp; MIDI:</strong>
+          <code>hydrasynth-editor.channel</code> (MIDI channel),
+          <code>hydrasynth-editor.patch-meta.v1</code>,
+          <code>hydrasynth-editor.overview.density</code>,
+          <code>hydrasynth-editor.viewMotion.v2</code> (plus legacy
+          <code>v1</code>), <code>hydrasynth.midiRouter.v2</code>,
+          <code>hydrasynth.expressiveSourcesByPatch.v1</code>,
+          <code>hydrasynth.expressiveSavedCcs.v1</code>,
+          <code>hydrasynth.nativeScope.v1</code>, and
+          <code>hydrasynth.scopeInput</code>.
+        </li>
+        <li>
+          <strong>Mod Matrix view preferences:</strong>
+          <code>hydrasynth-editor.modmatrix.showHardwired</code>,
+          <code>hydrasynth-editor.modmatrix.showRail</code>, and
+          <code>hydrasynth-editor.modmatrix.pinned</code>.
+        </li>
+        <li>
+          <strong>AI Tutor preferences &amp; BYOK:</strong>
+          <code>hydra-tutor-animate</code>,
+          <code>hydra-tutor-docked</code>,
+          <code>hydra-tutor-dock-width</code>,
+          <code>hydra-tutor-panel-pos</code>,
+          <code>hydra-tutor-settings-open</code>,
+          <code>hydra-tutor-auto-review</code>,
+          <code>hydra-tutor-analyze-mode</code>,
+          <code>hydra-tutor-model</code>,
+          <code>hydra-tutor-saved-plans-v1</code>, and
+          <code>hydra-tutor-byok-config-v1</code>. Your BYOK API key is kept
+          only in page memory by default and is written to
+          <code>hydra-tutor-byok-key-v1</code> in <code>localStorage</code>
+          <strong>only if you explicitly opt in</strong> to remembering it.
+        </li>
+        <li>
+          <strong>Session storage:</strong> per-tab dialog choices are kept in
+          <code>sessionStorage</code> under
+          <code>hydrasynth-editor.speech</code> and
+          <code>hydrasynth-editor.wav</code>, and are cleared when the tab
+          closes.
         </li>
       </ul>
 
       <h2>Links to other sites</h2>
       <p>
-        The editor’s About dialog links to other sites, such as the projects it
-        builds on and their licenses. If you follow one, that site’s own privacy
-        policy applies.
+        The About dialog, README, and documentation link to upstream projects,
+        licenses, and other sites. When you follow an external link, that site’s
+        own privacy policy applies.
       </p>
 
       <h2>Your rights</h2>
       <p>
         Under the GDPR you have the right to access (Art. 15), rectification
         (Art. 16), erasure (Art. 17), restriction of processing (Art. 18), data
-        portability (Art. 20) and to object to processing based on legitimate
-        interests (Art. 21). You also have the right to lodge a complaint with a
-        data protection supervisory authority (Art. 77), for example in the
-        country where you live.
+        portability (Art. 20), and to object to processing based on legitimate
+        interests (Art. 21), as well as the right to lodge a complaint with a
+        data protection supervisory authority (Art. 77).
       </p>
       <p>
-        I can’t see GitHub’s logs or tell who you are from them, so requests
-        about that data are best sent to GitHub (<a
+        Because this deployment has no access to GitHub’s server logs, requests
+        regarding hosting logs are best sent directly to GitHub (<a
           href="mailto:privacy@github.com"
           >privacy@github.com</a
-        >). You are welcome to contact me as well.
+        >). For anything else about this site, please open an issue in the
+        GitHub repository above.
       </p>
 
       <h2>Changes</h2>
       <p>
-        This statement changes when the editor or its hosting does. The current
-        version is always at this address.
+        This statement is updated when the app or its hosting changes. The
+        current version is always available at this address.
       </p>
     </main>
   </body>
