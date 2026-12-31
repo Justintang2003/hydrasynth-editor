@@ -500,10 +500,14 @@ function computeDeltas(patch: Patch): Map<string, number> {
       const depthDelta = prev.get(`modmatrix${r}depth`) ?? 0
       const depth = Math.max(-1, Math.min(1, baseDepth + depthDelta * 2))
       if (Math.abs(depth) < 1e-4) continue
-      const sv = sourceValue(src)
+      const destKeys = DESTINATION_KEYS[dest] ?? []
+      // Match public/synth-processor.js (DSP 8E/8F): Keytrack (src 18) targeting osc*type
+      // uses /32 rather than /60 (Batch 6K p03_b035_osc3: 49 -> 0/17/49/81 at notes 36/48/60/72).
+      const ktOscType = src === 18 && destKeys.length > 0 && destKeys.every((k) => k === 'osc1type' || k === 'osc2type' || k === 'osc3type')
+      const sv = ktOscType ? Math.max(-1, Math.min(1, (focusNote - 60) / 32)) : sourceValue(src)
       if (!sv) continue
       const val = depth * sv
-      for (const key of DESTINATION_KEYS[dest] ?? []) add(key, val)
+      for (const key of destKeys) add(key, val)
     }
 
     // 2. Macro assignments (the macro's own value may be modulated by a matrix route)
@@ -714,6 +718,18 @@ export function getLiveDelta(key: string): number {
 export function liveParamValue(key: string, base: number, delta = getLiveDelta(key)): number {
   const def = param(key)
   return Math.max(def.min, Math.min(def.max, base + delta * (def.max - def.min)))
+}
+
+/**
+ * Effective wave index (0..218) for Single-mode osc*type under normalized live modulation `delta`.
+ * Matches public/synth-processor.js (DSP 8E/8F): trunc-toward-zero of `delta * 127` with a
+ * 1e-6 epsilon guard (Batch 6L: 183.9844 -> 183, NOT 184; liveParamValue's *218 would overshoot).
+ */
+export function modulatedWaveIndex(base: number, delta: number): number {
+  const baseIdx = Math.max(0, Math.min(218, Math.round(base)))
+  if (!(delta > 1e-6 || delta < -1e-6)) return baseIdx
+  const typeDelta = delta * 127
+  return Math.max(0, Math.min(218, baseIdx + Math.trunc(typeDelta + (typeDelta >= 0 ? 1e-6 : -1e-6))))
 }
 
 /**

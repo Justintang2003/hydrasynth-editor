@@ -9,7 +9,7 @@ import { envelopeShape, getDrawBpm, lfoShape, type LfoShape, type Point } from '
 import { useWaveCycles } from '../ui/waveCycles'
 import { morphAt } from '../ui/waves'
 import { Stepper } from './controls/Stepper'
-import { getEnvLiveState, getLfoLiveState, getLiveDelta, liveParamValue, subscribeLiveMod } from './liveMod'
+import { getEnvLiveState, getLfoLiveState, getLiveDelta, liveParamValue, modulatedWaveIndex, subscribeLiveMod } from './liveMod'
 import { useModulations } from './Modulation'
 import { useEditor, useGesture } from './store'
 import { getUiScale } from './uiScale'
@@ -506,16 +506,27 @@ function LfoGraph({ patch, lfo }: { patch: Patch; lfo: number }) {
   )
 }
 
+function SingleOscWave({ patch, osc }: { patch: Patch; osc: number }) {
+  const mods = useModulations()
+  const typeKey = `osc${osc}type`
+  const hasLive = (mods.get(typeKey)?.length ?? 0) > 0
+  const delta = useSyncExternalStore(
+    hasLive ? subscribeLiveMod : noopSubscribe,
+    hasLive ? () => getLiveDelta(typeKey) : () => 0,
+  )
+  const base = patch.get(typeKey)
+  const wave = hasLive ? modulatedWaveIndex(base, delta) : base
+  // Keep Stepper bound to the base patch value so dragging/arrow keys never commit modulated waves.
+  return (
+    <Stepper paramKey={typeKey}>
+      <WavePicture className="screen__wave" wave={wave} />
+    </Stepper>
+  )
+}
+
 function OscWave({ patch, osc }: { patch: Patch; osc: number }) {
-  const p = `osc${osc}`
-  const scanning = osc !== 3 && patch.get(`${p}mode`) === 1
-  if (!scanning) {
-    return (
-      <Stepper paramKey={`${p}type`}>
-        <WavePicture className="screen__wave" wave={patch.get(`${p}type`)} />
-      </Stepper>
-    )
-  }
+  const scanning = osc !== 3 && patch.get(`osc${osc}mode`) === 1
+  if (!scanning) return <SingleOscWave patch={patch} osc={osc} />
   return <Morph patch={patch} osc={osc} />
 }
 

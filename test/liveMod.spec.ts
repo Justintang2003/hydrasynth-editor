@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { initPatchBytes } from '../src/params/initPatch'
 import { Patch } from '../src/params/patch'
 import { useEditor } from '../src/app/store'
-import { __liveModTest, getEnvLiveState, getLiveDelta, getLfoLiveState, parseDivisionSeconds } from '../src/app/liveMod'
+import { __liveModTest, getEnvLiveState, getLiveDelta, getLfoLiveState, modulatedWaveIndex, parseDivisionSeconds } from '../src/app/liveMod'
 import { lfoDelaySeconds, lfoFadeSeconds, lfoRateHz, setDrawBpm } from '../src/ui/shapes'
 
 function cleanPatch(): Patch {
@@ -667,6 +667,76 @@ describe('liveMod real-time engine', () => {
     } finally {
       __liveModTest.reset()
       setDrawBpm(120)
+    }
+  })
+
+  it('computes Single-mode osc*type modulated wave index matching synth-processor.js (trunc * 127, clamp 0..218)', () => {
+    // Deadzone / unmodulated stays exact base
+    expect(modulatedWaveIndex(49, 0)).toBe(49)
+    expect(modulatedWaveIndex(49, 5e-7)).toBe(49)
+    expect(modulatedWaveIndex(49, -5e-7)).toBe(49)
+    // Truncate toward zero on positive & negative deltas (NOT round, NOT * 218!)
+    expect(modulatedWaveIndex(0, 1.0)).toBe(127)
+    expect(modulatedWaveIndex(10, 0.5)).toBe(10 + 63) // 63.5 -> 63
+    expect(modulatedWaveIndex(100, -0.5)).toBe(100 - 63) // -63.5 -> -63
+    // Batch 6L F002 regression: 183.9844 -> 183, NOT 184
+    expect(modulatedWaveIndex(100, 83.9844 / 127)).toBe(183)
+    // Exact integer float epsilon guard (e.g. 89.0 - 1e-13 -> 89, -89.0 + 1e-13 -> -89)
+    expect(modulatedWaveIndex(0, (89 - 1e-13) / 127)).toBe(89)
+    expect(modulatedWaveIndex(100, (-89 + 1e-13) / 127)).toBe(11)
+    // Clamps to [0, 218]
+    expect(modulatedWaveIndex(150, 1.0)).toBe(218)
+    expect(modulatedWaveIndex(20, -1.0)).toBe(0)
+    // Float base is rounded to nearest integer before adding trunc delta
+    expect(modulatedWaveIndex(49.2, 0)).toBe(49)
+
+    // End-to-end Macro 1 -> osc1type (dest 12): depth +1024 (+1.0) sweeps base 10 -> 10 / 73 / 137
+    const pMac = cleanPatch()
+    pMac.set('osc1mode', 0)
+    pMac.set('osc1type', 10)
+    pMac.set('macro1target1', 12) // Osc 1 Wave
+    pMac.set('macro1depth1', 1024)
+    pMac.set('macro1panelvalue', 0)
+    try {
+      const h0 = harness(pMac)
+      h0.tick(0.01)
+      expect(modulatedWaveIndex(10, getLiveDelta('osc1type'))).toBe(10)
+
+      pMac.set('macro1panelvalue', 512)
+      const hMid = harness(pMac)
+      hMid.tick(0.01)
+      expect(modulatedWaveIndex(10, getLiveDelta('osc1type'))).toBe(73) // 10 + trunc(0.5 * 127)
+
+      pMac.set('macro1panelvalue', 1024)
+      const hMax = harness(pMac)
+      hMax.tick(0.01)
+      expect(modulatedWaveIndex(10, getLiveDelta('osc1type'))).toBe(137) // 10 + 127
+    } finally {
+      __liveModTest.reset()
+    }
+
+    // End-to-end Keytrack (src 18) -> osc3type (dest 18): matches DSP /32 law (not /60)
+    const pKt = cleanPatch()
+    pKt.set('osc3type', 49)
+    pKt.set('modmatrix1modsource', 18) // Keytrack
+    pKt.set('modmatrix1modtarget', 18) // Osc 3 Wave
+    pKt.set('modmatrix1depth', 1024) // +1.0
+    try {
+      const h = harness(pKt)
+      h.noteOn(36)
+      h.tick(0.01)
+      expect(modulatedWaveIndex(49, getLiveDelta('osc3type'))).toBe(0) // 49 + trunc(-0.75 * 127) -> clamped 0
+      h.noteOn(48)
+      h.tick(0.01)
+      expect(modulatedWaveIndex(49, getLiveDelta('osc3type'))).toBe(2) // 49 + trunc(-0.375 * 127 = -47.625) = 2
+      h.noteOn(60)
+      h.tick(0.01)
+      expect(modulatedWaveIndex(49, getLiveDelta('osc3type'))).toBe(49)
+      h.noteOn(72)
+      h.tick(0.01)
+      expect(modulatedWaveIndex(49, getLiveDelta('osc3type'))).toBe(96) // 49 + trunc(+0.375 * 127 = +47.625) = 96
+    } finally {
+      __liveModTest.reset()
     }
   })
 })
