@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { initPatchBytes } from '../src/params/initPatch'
 import { Patch } from '../src/params/patch'
 import { useEditor } from '../src/app/store'
-import { __liveModTest, getEnvLiveState, getLiveDelta, getLfoLiveState } from '../src/app/liveMod'
+import { __liveModTest, getEnvLiveState, getLiveDelta, getLfoLiveState, parseDivisionSeconds } from '../src/app/liveMod'
 import { lfoDelaySeconds, lfoFadeSeconds, lfoRateHz, setDrawBpm } from '../src/ui/shapes'
 
 function cleanPatch(): Patch {
@@ -492,5 +492,181 @@ describe('liveMod real-time engine', () => {
     __liveModTest.reset()
     expect(getLfoLiveState(0).rawCycles).toBe(0)
     expect(getLfoLiveState(0).oneShotDone).toBe(false)
+  })
+
+  it('parses synced division "0" as 0 s for both env and lfo modes instead of 1 bar', () => {
+    setDrawBpm(120)
+    expect(parseDivisionSeconds('0', 'env')).toBe(0)
+    expect(parseDivisionSeconds('0', 'lfo')).toBe(0)
+    expect(parseDivisionSeconds('1/4', 'env')).toBeCloseTo(0.5, 6)
+    expect(parseDivisionSeconds('1', 'env')).toBeCloseTo(2.0, 6)
+    expect(parseDivisionSeconds('8', 'env')).toBeCloseTo(16.0, 6)
+    expect(parseDivisionSeconds('1', 'lfo')).toBeCloseTo(2.0, 6)
+    expect(parseDivisionSeconds('4', 'lfo')).toBeCloseTo(0.5, 6)
+  })
+
+  it('loops synced Env 3 (D=A=H=R=0, Dec=1/4, loop=INF) strictly at 500 ms @ 120 BPM with no guard drift', () => {
+    const p = cleanPatch()
+    setDrawBpm(120)
+    p.set('env3bpmsync', 1)
+    p.set('env3loop', 50) // INF
+    p.set('env3delaysyncon', 0)
+    p.set('env3attacksyncon', 0)
+    p.set('env3holdsyncon', 0)
+    p.set('env3decaysyncon', 14) // 1/4 = 500 ms @ 120 BPM
+    p.set('env3sustain', 0)
+    p.set('env3releasesyncon', 0)
+    p.set('env3atkcurve', 64)
+    p.set('env3deccurve', 64)
+    p.set('env3relcurve', 64)
+    p.set('env3trigsrc1', 1) // Note On
+    try {
+      const h = harness(p)
+      h.noteOn(48)
+
+      // Immediately after noteOn (before next 33ms tick), getEnvLiveState already skips 0ms D/A/H into decay
+      let st = getEnvLiveState(2)
+      expect(st.phase).toBe('decay')
+      expect(st.progress).toBeCloseTo(0, 4)
+
+      // Mid-decay at t = 0.25s
+      h.tick(0.25)
+      st = getEnvLiveState(2)
+      expect(st.phase).toBe('decay')
+      expect(st.progress).toBeCloseTo(0.5, 3)
+      expect(st.level).toBeCloseTo(0.5, 2)
+
+      // Exact wrap at t = 0.50s
+      h.tick(0.25)
+      st = getEnvLiveState(2)
+      expect(st.phase).toBe('decay')
+      expect(st.progress).toBeCloseTo(0, 3)
+      expect(st.level).toBeCloseTo(1, 2)
+
+      // Next cycle mid-decay at t = 1.25s
+      h.tick(0.75)
+      st = getEnvLiveState(2)
+      expect(st.phase).toBe('decay')
+      expect(st.progress).toBeCloseTo(0.5, 3)
+      expect(st.level).toBeCloseTo(0.5, 2)
+
+      // Large jump to t = 10.25s (18 cycles skipped) — no guard exhaustion or phase lag
+      h.tick(9.0)
+      st = getEnvLiveState(2)
+      expect(st.phase).toBe('decay')
+      expect(st.progress).toBeCloseTo(0.5, 3)
+      expect(st.level).toBeCloseTo(0.5, 2)
+
+      // Note Off with 0 ms release returns immediately to idle
+      h.noteOff(48)
+      h.tick(0)
+      st = getEnvLiveState(2)
+      expect(st.phase).toBe('idle')
+      expect(st.level).toBe(0)
+    } finally {
+      __liveModTest.reset()
+      setDrawBpm(120)
+    }
+  })
+
+  it('modulates Env 3 Decay live in both bpmsync=1 (table index) and bpmsync=0 (raw time)', () => {
+    // 1. bpmsync=1: LFO 3 -> Env 3 Decay (dest 131), matching synth-processor.js:3057
+    const pSync = cleanPatch()
+    setDrawBpm(120)
+    pSync.set('env3bpmsync', 1)
+    pSync.set('env3loop', 50)
+    pSync.set('env3delaysyncon', 0)
+    pSync.set('env3attacksyncon', 0)
+    pSync.set('env3holdsyncon', 0)
+    pSync.set('env3decaysyncon', 14) // 1/4 = 500 ms
+    pSync.set('env3sustain', 0)
+    pSync.set('env3releasesyncon', 0)
+    pSync.set('env3atkcurve', 64)
+    pSync.set('env3deccurve', 64)
+    pSync.set('env3trigsrc1', 1)
+    // Use LFO 3 fixed-level Square (wave=4, phase=90 -> +1 for first half, then -1)
+    pSync.set('lfo3bpmsync', 0)
+    pSync.set('lfo3ratesyncoff', 200) // slow enough to stay +1 across 0.25s
+    pSync.set('lfo3wave', 4) // Square
+    pSync.set('lfo3phase', 0) // +1 for u in [0, 0.5)
+    pSync.set('lfo3level', 1024)
+    pSync.set('lfo3trigsync', 0) // Poly (resets to phase 0 on noteOn)
+    pSync.set('modmatrix3modsource', 8) // LFO 3
+    pSync.set('modmatrix3modtarget', 131) // Env 3 Decay
+    // Baseline (MM3 depth=512 -> 0 modulation): 500 ms -> progress=0.50 at t=0.25s
+    pSync.set('modmatrix3depth', 512)
+    try {
+      const h0 = harness(pSync)
+      h0.noteOn(48)
+      h0.tick(0.01)
+      h0.tick(0.24)
+      expect(getEnvLiveState(2).progress).toBeCloseTo(0.5, 2)
+
+      // Positive mod: depth=512+60 (~+0.117 * 27 = +3.16 -> idx 17 = 1/2 = 1000 ms)
+      pSync.set('modmatrix3depth', 572)
+      const hPos = harness(pSync)
+      hPos.noteOn(48)
+      hPos.tick(0.01) // computes snapshot with LFO3=+1
+      hPos.tick(0.24)
+      const progPos = getEnvLiveState(2).progress
+      expect(progPos).toBeCloseTo(0.25, 2)
+
+      // Negative mod: depth=512-60 (~-0.117 * 27 = -3.16 -> idx 11 = 1/8 = 250 ms)
+      pSync.set('modmatrix3depth', 452)
+      const hNeg = harness(pSync)
+      hNeg.noteOn(48)
+      hNeg.tick(0.01)
+      hNeg.tick(0.115) // t=0.125s -> progress=0.50 on 250 ms decay
+      const progNeg = getEnvLiveState(2).progress
+      expect(progNeg).toBeCloseTo(0.5, 2)
+      expect(progNeg).toBeGreaterThan(progPos)
+
+      // 2. bpmsync=0: raw decay time responds to live LFO 3 modulation
+      const pFree = cleanPatch()
+      pFree.set('env3bpmsync', 0)
+      pFree.set('env3loop', 50)
+      pFree.set('env3delaysyncoff', 0)
+      pFree.set('env3attacksyncoff', 0)
+      pFree.set('env3holdsyncoff', 0)
+      pFree.set('env3decaysyncoff', 400)
+      pFree.set('env3sustain', 0)
+      pFree.set('env3releasesyncoff', 0)
+      pFree.set('env3deccurve', 64)
+      pFree.set('env3trigsrc1', 1)
+      pFree.set('lfo3bpmsync', 0)
+      pFree.set('lfo3ratesyncoff', 200)
+      pFree.set('lfo3wave', 4)
+      pFree.set('lfo3level', 1024)
+      pFree.set('lfo3trigsync', 0)
+      pFree.set('modmatrix3modsource', 8)
+      pFree.set('modmatrix3modtarget', 131)
+
+      pFree.set('modmatrix3depth', 512)
+      const hf0 = harness(pFree)
+      hf0.noteOn(48)
+      hf0.tick(0.01)
+      hf0.tick(0.15)
+      const pBase = getEnvLiveState(2).progress
+
+      pFree.set('modmatrix3depth', 700) // longer decay -> smaller progress
+      const hfPos = harness(pFree)
+      hfPos.noteOn(48)
+      hfPos.tick(0.01)
+      hfPos.tick(0.15)
+      const pLong = getEnvLiveState(2).progress
+
+      pFree.set('modmatrix3depth', 350) // shorter decay -> faster progress
+      const hfNeg = harness(pFree)
+      hfNeg.noteOn(48)
+      hfNeg.tick(0.01)
+      hfNeg.tick(0.15)
+      const pShort = getEnvLiveState(2).progress
+
+      expect(pLong).toBeLessThan(pBase)
+      expect(pShort).toBeGreaterThan(pBase)
+    } finally {
+      __liveModTest.reset()
+      setDrawBpm(120)
+    }
   })
 })

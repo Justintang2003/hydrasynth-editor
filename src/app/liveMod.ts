@@ -110,12 +110,13 @@ function parseMsS(s: string): number {
  * Seconds for a tempo-division label. `'env'` tables list plain numbers at the slow end
  * (N bars); `'lfo'` tables list them at the fast end (1/N of a whole note).
  */
-function parseDivisionSeconds(s: string, mode: 'env' | 'lfo'): number {
+export function parseDivisionSeconds(s: string, mode: 'env' | 'lfo'): number {
   const t = s.trim()
   const beat = 60 / getDrawBpm()
   const plain = /^(\d+)$/.exec(t)
   if (plain) {
-    const n = Math.max(1, Number(plain[1]))
+    const n = Number(plain[1])
+    if (n === 0) return 0
     return mode === 'lfo' ? (4 / n) * beat : 4 * n * beat
   }
   const m = /^(\d+)\/(\d+)\s*(D|T)?$/.exec(t)
@@ -126,12 +127,19 @@ function parseDivisionSeconds(s: string, mode: 'env' | 'lfo'): number {
   return beats * beat
 }
 
-function envSpec(patch: Patch, i: number): EnvSpec {
+function envSpec(patch: Patch, i: number, useLive = false): EnvSpec {
   const p = `env${i + 1}`
   const sync = patch.get(`${p}bpmsync`) ? 'on' : 'off'
+  // Use previous tick's snapshot deltas (matching lfoSpec & synth-processor.js prevMods):
+  // synced params modulate the discrete table index before lookup; unsynced params modulate raw value.
+  const get = useLive
+    ? (key: string) => liveParamValue(key, patch.get(key), snapshot.get(key) ?? 0)
+    : (key: string) => patch.get(key)
   const sec = (name: string) => {
     const key = `${p}${name}sync${sync}`
-    const s = formatValue(param(key), patch.get(key)).trim()
+    const def = param(key)
+    const raw = Math.max(def.min, Math.min(def.max, Math.round(get(key))))
+    const s = formatValue(def, raw).trim()
     return /^[\d.]+\s*(ms|s)$/i.test(s) ? parseMsS(s) : parseDivisionSeconds(s, 'env')
   }
   return {
@@ -140,7 +148,7 @@ function envSpec(patch: Patch, i: number): EnvSpec {
     hold: sec('hold'),
     decay: sec('decay'),
     release: sec('release'),
-    sustain: Math.max(0, Math.min(1, patch.get(`${p}sustain`) / 1024)),
+    sustain: Math.max(0, Math.min(1, get(`${p}sustain`) / 1024)),
     atkCurve: patch.get(`${p}atkcurve`),
     decCurve: patch.get(`${p}deccurve`),
     relCurve: patch.get(`${p}relcurve`),
@@ -210,6 +218,17 @@ function advanceEnv(st: EnvState, spec: EnvSpec, now: number): number {
       continue
     }
     if (st.phase === 'attack') {
+      if (spec.loop >= 50 && st.attackFrom === 0) {
+        const period = spec.attack + spec.hold + spec.decay
+        // Only fast-forward genuine multi-period backlogs (e.g. tiny decay or background tab pause)
+        // so normal single wraps under modulated decay stay smooth through the state machine.
+        if (period > 0 && el >= period * 2) {
+          const skipped = Math.floor(el / period)
+          st.t += skipped * period
+          st.loopCount += skipped
+          continue
+        }
+      }
       if (spec.attack <= 0 || el >= spec.attack) {
         st.t += Math.max(0, spec.attack)
         st.level = 1
@@ -271,7 +290,7 @@ function triggerEnv(patch: Patch, i: number, now: number, fresh = true) {
   if (fresh && patch.get(`${p}legato`) !== 0) {
     if (st.phase !== 'idle' && st.phase !== 'release') return
   }
-  const spec = envSpec(patch, i)
+  const spec = envSpec(patch, i, true)
   const current = advanceEnv(st, spec, now)
   const idle = st.phase === 'idle'
   // Reset On: attack always starts from 0. Reset Off: starts from the current level.
@@ -309,7 +328,7 @@ function releaseEnvs(patch: Patch, now: number) {
     const st = envStates[i]
     if (st.phase === 'idle') continue
     if (!envGateControlled(patch, i)) continue
-    const spec = envSpec(patch, i)
+    const spec = envSpec(patch, i, true)
     // Freeze where the playhead currently sits so Release continues from there.
     const prevPhase = st.phase
     const prevProgress = envStageProgress(prevPhase, Math.max(0, now - st.t), spec)
@@ -620,7 +639,7 @@ function tick(nowSec: number) {
       }
     }
     const prevEnv = envVals[i]
-    envVals[i] = advanceEnv(envStates[i], envSpec(patch, i), nowSec)
+    envVals[i] = advanceEnv(envStates[i], envSpec(patch, i, true), nowSec)
     if (Math.abs(envVals[i] - prevEnv) > 0.002) visualChanged = true
   }
 
@@ -754,23 +773,29 @@ export function getEnvLiveState(index: number): { phase: EnvPhase; level: number
   let progress = 0
   let playhead = 0
   if (patch && st.phase !== 'idle') {
-    const spec = envSpec(patch, index)
-    const el = Math.max(0, engineNow() - st.t)
-    progress = envStageProgress(st.phase, el, spec)
-    if (st.phase === 'release') {
-      // Continue from wherever Release began to the end of the drawn envelope.
-      const { marks } = envelopeShape(patch, index + 1)
-      const endX = marks[6] ?? 1
-      playhead = st.releaseFromX + (endX - st.releaseFromX) * progress
-    } else if (st.phase === 'sustain') {
-      // Glide once across the drawn sustain segment and asymptotically settle at its end:
-      // starts seamlessly where decay ends (progress 0), never loops, never jumps.
-      playhead = envStageX(patch, index, st.phase, progress)
-    } else {
-      playhead = envStageX(patch, index, st.phase, progress)
+    const spec = envSpec(patch, index, true)
+    const now = engineNow()
+    advanceEnv(st, spec, now)
+    // advanceEnv mutates st.phase in place (e.g. skipping 0ms stages or finishing release -> idle).
+    const phase = st.phase as EnvPhase
+    if (phase !== 'idle') {
+      const el = Math.max(0, now - st.t)
+      progress = envStageProgress(phase, el, spec)
+      if (phase === 'release') {
+        // Continue from wherever Release began to the end of the drawn envelope.
+        const { marks } = envelopeShape(patch, index + 1)
+        const endX = marks[6] ?? 1
+        playhead = st.releaseFromX + (endX - st.releaseFromX) * progress
+      } else if (phase === 'sustain') {
+        // Glide once across the drawn sustain segment and asymptotically settle at its end:
+        // starts seamlessly where decay ends (progress 0), never loops, never jumps.
+        playhead = envStageX(patch, index, phase, progress)
+      } else {
+        playhead = envStageX(patch, index, phase, progress)
+      }
     }
   }
-  const level = patch && st.phase !== 'idle' ? quantizeEnv(st.level, envSpec(patch, index).quantize) : st.level
+  const level = patch && st.phase !== 'idle' ? quantizeEnv(st.level, envSpec(patch, index, true).quantize) : st.level
   return {
     phase: st.phase,
     level,
